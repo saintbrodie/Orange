@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from PIL import Image
 
-from scripts.verify_comfyui_runtime import prepare_workflow, promotion_ready, smoke
+from scripts.verify_comfyui_runtime import prepare_workflow, promotion_ready, smoke, verification_summary
 
 
 class PromotionTests(unittest.TestCase):
@@ -20,6 +20,26 @@ class PromotionTests(unittest.TestCase):
         self.assertTrue(promotion_ready(report))
         report["passed"] = False
         self.assertFalse(promotion_ready(report))
+
+    def test_public_summary_excludes_local_verification_details(self):
+        public = {
+            "schemaVersion": 1,
+            "commit": "a" * 40,
+            "ref": "v0.46.0",
+            "checkedAt": "2026-11-30T09:07:28+00:00",
+            "passed": True,
+        }
+        report = public | {
+            "orangeCommit": "local-checkout",
+            "url": "http://127.0.0.1:8197",
+            "system": {"argv": ["local-path"]},
+            "tools": [{"id": "private-workflow", "workflowSha256": "private-fingerprint"}],
+            "customNodes": [{"name": "private-node"}],
+            "environmentNote": "local service details",
+            "unitTests": {"baseline": "local failure details"},
+        }
+        self.assertEqual(verification_summary(report), public)
+        self.assertIn("tools", report)
 
     def test_test_inputs_do_not_mutate_original_workflow(self):
         original = {"1": {"class_type": "LoadImage", "inputs": {"image": "old.png"}}}
