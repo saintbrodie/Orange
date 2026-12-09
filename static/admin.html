@@ -13,22 +13,31 @@
     <style>
         [data-orange-mode="team"] #login-container,
         [data-orange-mode="team"] #legacy-admin-key,
-        [data-orange-mode="team"] #legacy-db-controls {
+        [data-orange-mode="team"] #legacy-db-controls,
+        [data-orange-mode="team"] #analytics-log-panel {
             display: none !important;
         }
-        html:not([data-orange-mode="team"]) #tab-team { display: none !important; }
+        [data-orange-mode="team"] #dashboard-container { padding-bottom: 0; margin-bottom: 1rem; }
+        html:not([data-orange-mode="team"]) :is(#tab-team, #tab-storage) { display: none !important; }
         #admin-menu .admin-tab > svg,
         body > nav > div:first-child > img,
         #logout-btn { flex-shrink: 0; }
 
         @media (min-width: 641px) {
             body > nav:has(#admin-menu),
-            body > nav:has(#admin-menu) > div:first-child,
-            #admin-menu { flex-wrap: wrap; gap: 0.5rem; }
-            body > nav:has(#admin-menu) h1 { margin-right: 0.75rem; }
-            #admin-menu { padding-left: 0.75rem; gap: 0.25rem; }
+            body > nav:has(#admin-menu) > div:first-child { gap: 0.5rem; }
+            body > nav:has(#admin-menu) > div:first-child { min-width: 0; }
+            body > nav:has(#admin-menu) h1 {
+                min-width: 0;
+                margin-right: 0.75rem;
+                overflow: hidden !important;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+            #admin-menu { flex: 0 0 auto; padding-left: 0.75rem; gap: 0.25rem; }
             #admin-menu .admin-tab { padding-inline: 0.65rem; white-space: nowrap; }
             #admin-generate-link { margin-left: 0; }
+            #logout-btn { white-space: nowrap; }
         }
 
         /* Hide number input arrows */
@@ -93,6 +102,10 @@
                     class="admin-tab flex items-center gap-2 text-zinc-400 hover:text-zinc-200 px-4 py-2 rounded-lg text-sm font-medium transition">
                     <i data-lucide="image" class="w-4 h-4"></i> Gallery
                 </button>
+                <button id="tab-storage" type="button" aria-controls="admin-team-container"
+                    class="admin-tab flex items-center gap-2 text-zinc-400 hover:text-zinc-200 px-4 py-2 rounded-lg text-sm font-medium transition">
+                    <i data-lucide="hard-drive" class="w-4 h-4"></i> Storage
+                </button>
             </div>
         </div>
         <a id="admin-generate-link" href="/" class="orange-page-link orange-generate-link">
@@ -105,9 +118,6 @@
 
     <!-- Main Content Area -->
     <main class="flex-1 flex flex-col items-center relative w-full pt-16 pb-10 px-4 z-10">
-        <section id="admin-team-container" class="hidden w-full max-w-7xl mx-auto" aria-label="Team workspace">
-            <!-- team workspace -->
-        </section>
 
         <!-- Login Form UI -->
         <div id="login-container"
@@ -120,7 +130,7 @@
 
             <div class="space-y-4">
                 <div class="space-y-2">
-                    <label class="text-xs font-medium text-zinc-500 uppercase tracking-widest pl-1">Admin Key</label>
+                    <label for="admin-key" class="text-xs font-medium text-zinc-400 uppercase tracking-widest pl-1">Admin Key</label>
                     <input type="password" id="admin-key"
                         class="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-4 text-lg focus:outline-none focus:ring-1 focus:ring-orange-600 focus:border-orange-600 transition-all placeholder:text-zinc-700"
                         placeholder="••••••••" autocomplete="off">
@@ -143,7 +153,7 @@
         <div id="dashboard-container"
             class="hidden w-full max-w-7xl mx-auto space-y-8 animate-in fade-in duration-300 pb-8">
             <!-- Header & Filters -->
-            <div class="flex flex-col md:flex-row justify-between items-center gap-4">
+            <div id="analytics-controls" class="flex flex-col md:flex-row justify-between items-center gap-4">
                 <div class="flex items-center gap-4">
                     <h2 class="text-2xl font-semibold text-zinc-100 flex items-center gap-2">
                         <i data-lucide="bar-chart" class="w-6 h-6 text-orange-500"></i> Analytics
@@ -153,7 +163,7 @@
                         <i data-lucide="download" class="w-3 h-3"></i> Export CSV
                     </button>
                 </div>
-                <div class="bg-zinc-900 border border-zinc-800 rounded-lg p-1 flex gap-1 shadow-lg">
+                <div id="analytics-periods" role="group" aria-label="Date range" class="bg-zinc-900 border border-zinc-800 rounded-lg p-1 flex gap-1 shadow-lg">
                     <button
                         class="period-btn px-3 py-1.5 rounded-md text-xs font-medium bg-zinc-800 text-zinc-100 shadow-sm transition-colors"
                         data-period="all">All Time</button>
@@ -176,12 +186,12 @@
             </div>
 
             <!-- Stats -->
-            <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-6">
+            <div id="analytics-summary" class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-6">
                 <div class="bg-zinc-900/90 backdrop-blur-xl border border-zinc-800 rounded-3xl p-6 shadow-xl">
                     <h3 class="text-xs font-medium text-zinc-500 uppercase tracking-widest mb-4">Top Tools Used</h3>
                     <ul class="space-y-3 overflow-y-auto max-h-72 pr-2" id="tools-list"></ul>
                 </div>
-                <div
+                <div id="analytics-attempts"
                     class="bg-zinc-900/90 backdrop-blur-xl border border-zinc-800 rounded-3xl p-6 shadow-xl flex flex-col items-center justify-center text-center">
                     <h3 class="text-xs font-medium text-zinc-500 uppercase tracking-widest mb-2">Generation Attempts</h3>
                     <div class="text-6xl font-bold bg-gradient-to-br from-orange-400 to-orange-600 text-transparent bg-clip-text"
@@ -191,14 +201,14 @@
                     <h3 class="text-xs font-medium text-zinc-500 uppercase tracking-widest mb-4">Providers</h3>
                     <ul class="space-y-3 overflow-y-auto max-h-72 pr-2" id="provider-list"></ul>
                 </div>
-                <div class="bg-zinc-900/90 backdrop-blur-xl border border-zinc-800 rounded-3xl p-6 shadow-xl">
+                <div id="analytics-outcomes" class="bg-zinc-900/90 backdrop-blur-xl border border-zinc-800 rounded-3xl p-6 shadow-xl">
                     <h3 class="text-xs font-medium text-zinc-500 uppercase tracking-widest mb-4">Job Outcomes</h3>
                     <ul class="space-y-3 overflow-y-auto max-h-72 pr-2" id="status-list"></ul>
                 </div>
             </div>
 
             <!-- Table -->
-            <div class="bg-zinc-900/90 backdrop-blur-xl border border-zinc-800 rounded-3xl shadow-xl flex flex-col">
+            <div id="analytics-log-panel" class="bg-zinc-900/90 backdrop-blur-xl border border-zinc-800 rounded-3xl shadow-xl flex flex-col">
                 <div class="p-6 border-b border-zinc-800">
                     <h2 class="text-lg font-semibold text-zinc-100 flex items-center gap-2">
                         <i data-lucide="activity" class="w-5 h-5 text-orange-500"></i> Activity
@@ -224,6 +234,10 @@
             </div>
         </div>
 
+        <section id="admin-team-container" class="hidden w-full max-w-7xl mx-auto" aria-label="Team workspace">
+            <!-- team workspace -->
+        </section>
+
         <!-- General Settings UI -->
         <div id="settings-container" class="hidden w-full max-w-3xl mx-auto animate-in fade-in duration-300 pb-8">
             <div class="bg-zinc-900/90 backdrop-blur-xl border border-zinc-800 rounded-3xl p-8 shadow-xl flex flex-col">
@@ -244,9 +258,9 @@
                         </div>
                     </div>
                     <div id="legacy-admin-key">
-                        <label class="text-xs text-zinc-500 font-bold uppercase tracking-wider mb-2 block">Admin
+                        <label for="setting-admin-key" class="text-xs text-zinc-400 font-bold uppercase tracking-wider mb-2 block">Admin
                             Key</label>
-                        <input type="text" id="setting-admin-key"
+                        <input type="password" id="setting-admin-key" autocomplete="current-password"
                             class="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-3 text-sm focus:border-orange-500 outline-none text-zinc-300 font-mono">
                     </div>
 
@@ -273,8 +287,8 @@
                             <h3 class="text-sm font-semibold text-zinc-300">AI Prompt Enhancer (Global)</h3>
                             <label class="flex items-center cursor-pointer">
                                 <div class="relative">
-                                    <input type="checkbox" id="setting-llm-enabled" class="sr-only" onchange="toggleGlobalLlm()">
-                                    <div class="block bg-zinc-700 w-8 h-5 rounded-full"></div>
+                                    <input type="checkbox" id="setting-llm-enabled" aria-label="Enable AI Prompt Enhancer globally" class="sr-only peer" onchange="toggleGlobalLlm()">
+                                    <div class="block bg-zinc-700 w-8 h-5 rounded-full peer-focus-visible:ring-2 peer-focus-visible:ring-orange-500 peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-zinc-900"></div>
                                     <div id="llm-toggle-dot" class="dot absolute left-1 top-1 bg-white w-3 h-3 rounded-full transition transform"></div>
                                 </div>
                             </label>
@@ -284,7 +298,7 @@
                         <div id="llm-settings-fields" class="space-y-4 hidden">
                             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                                 <div class="space-y-1">
-                                    <label class="text-[10px] text-zinc-500 font-bold uppercase tracking-wider block">Provider</label>
+                                    <label for="setting-llm-provider" class="text-[10px] text-zinc-400 font-bold uppercase tracking-wider block">Provider</label>
                                     <select id="setting-llm-provider" class="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-3 text-sm focus:border-orange-500 outline-none text-zinc-300">
                                         <optgroup label="PRIVATE">
                                             <option value="managed">Internal LLM — Gemma 4 E2B (Private)</option>
@@ -304,7 +318,7 @@
                                     <p id="llm-cloud-key-hint" class="hidden text-xs text-zinc-500 mt-2"></p>
                                 </div>
                                 <div class="space-y-1">
-                                    <label class="text-[10px] text-zinc-500 font-bold uppercase tracking-wider block">Model Name</label>
+                                    <label for="setting-llm-model" class="text-[10px] text-zinc-400 font-bold uppercase tracking-wider block">Model Name</label>
                                     <div class="flex gap-2">
                                         <select id="setting-llm-model" class="flex-1 bg-zinc-950 border border-zinc-800 rounded-xl p-3 text-sm focus:border-orange-500 outline-none text-zinc-300">
                                             <option value="">Select a model...</option>
@@ -314,25 +328,34 @@
                                         </button>
                                     </div>
                                     <div id="setting-llm-model-custom-container" class="hidden mt-2 animate-in fade-in duration-200">
-                                        <input type="text" id="setting-llm-model-custom" placeholder="Type custom model name..." class="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-3 text-sm focus:border-orange-500 outline-none text-zinc-300">
+                                        <input type="text" id="setting-llm-model-custom" aria-label="Custom model name" placeholder="Type custom model name..." class="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-3 text-sm focus:border-orange-500 outline-none text-zinc-300">
                                     </div>
                                 </div>
                             </div>
                             
                             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                                 <div class="space-y-1">
-                                    <label class="text-[10px] text-zinc-500 font-bold uppercase tracking-wider block">Base URL (optional)</label>
+                                    <label for="setting-llm-baseurl" class="text-[10px] text-zinc-400 font-bold uppercase tracking-wider block">Base URL (optional)</label>
                                     <input type="text" id="setting-llm-baseurl" placeholder="e.g. http://localhost:11434 or http://localhost:1234/v1" class="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-3 text-sm focus:border-orange-500 outline-none text-zinc-300 font-mono">
                                 </div>
                                 <div class="space-y-1">
-                                    <label class="text-[10px] text-zinc-500 font-bold uppercase tracking-wider block">API Key (optional)</label>
+                                    <label for="setting-llm-apikey" class="text-[10px] text-zinc-400 font-bold uppercase tracking-wider block">API Key (optional)</label>
                                     <input type="password" id="setting-llm-apikey" placeholder="Optional — most local runners do not need a key" class="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-3 text-sm focus:border-orange-500 outline-none text-zinc-300 font-mono">
                                     <p class="text-xs text-zinc-500 mt-2">Optional key for this OpenAI-compatible server. Cloud credentials are managed under API Keys.</p>
                                 </div>
                             </div>
+
+                            <div id="llm-shared-access-row" class="hidden rounded-xl border border-zinc-800 bg-zinc-950/40 p-3 space-y-1">
+                                <label class="flex items-center gap-2 text-sm text-zinc-300">
+                                    <input type="checkbox" id="setting-llm-allow-shared" aria-describedby="llm-shared-access-help">
+                                    Allow cloud prompt enhancement in Open LAN and Team modes
+                                </label>
+                                <p id="llm-shared-access-help" class="ml-5 text-xs leading-relaxed text-zinc-400">Local models always work in all access modes. Cloud prompt enhancement is off by default in Open LAN and Team modes because prompt calls are not tracked in monthly media budgets.</p>
+                            </div>
+                            <p id="llm-local-access-note" class="hidden text-xs text-zinc-400">Local prompt enhancement is available in Local, Open LAN, and Team modes.</p>
                             
                             <div class="space-y-1">
-                                <label class="text-[10px] text-zinc-500 font-bold uppercase tracking-wider block">Default System Instructions</label>
+                                <label for="setting-llm-systemprompt" class="text-[10px] text-zinc-400 font-bold uppercase tracking-wider block">Default System Instructions</label>
                                 <textarea id="setting-llm-systemprompt" rows="3" class="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-3 text-sm focus:border-orange-500 outline-none text-zinc-300 resize-none" placeholder="Explain how the model should expand the prompt..."></textarea>
                             </div>
                         </div>
@@ -342,7 +365,7 @@
                         <div class="flex justify-between items-center mb-4">
                             <h3 class="text-sm font-semibold text-zinc-300">Default Aspect Ratios</h3>
                             <div class="flex items-center gap-3">
-                                <label class="text-[10px] text-zinc-500 font-bold uppercase tracking-wider">Resolution Scale (Megapixels)</label>
+                                <label for="setting-target-mp" class="text-[10px] text-zinc-400 font-bold uppercase tracking-wider">Resolution Scale (Megapixels)</label>
                                 <input type="number" id="setting-target-mp" step="0.1" min="0.1" max="20.0" value="1.0"
                                     class="w-20 bg-zinc-950 border border-zinc-800 rounded-lg p-1.5 text-xs text-zinc-300 outline-none focus:border-orange-500" onchange="handleMPChange()">
                             </div>
@@ -350,7 +373,7 @@
                         <div class="grid grid-cols-3 gap-4" id="default-ratios-container">
                             <!-- Slot 1 -->
                             <div class="bg-zinc-950 p-3 rounded border border-zinc-800">
-                                <select id="setting-ar-slot-1-name" class="w-full bg-zinc-900 border border-zinc-800 text-[10px] p-1 mb-3 rounded text-center text-zinc-300 outline-none focus:border-orange-500 font-bold" onchange="handleRatioChange(1)">
+                                <select id="setting-ar-slot-1-name" aria-label="Slot 1 aspect ratio" class="w-full bg-zinc-900 border border-zinc-800 text-[10px] p-1 mb-3 rounded text-center text-zinc-300 outline-none focus:border-orange-500 font-bold" onchange="handleRatioChange(1)">
                                     <optgroup label="Square">
                                         <option value="1:1">1:1</option>
                                     </optgroup>
@@ -371,19 +394,19 @@
                                     <option value="custom">Custom</option>
                                 </select>
                                 <div class="flex items-center gap-2 mb-2">
-                                    <span class="text-[10px] text-zinc-500 font-medium w-4 text-center">H</span>
-                                    <input type="number" id="setting-ar-slot-1-h" step="16" onchange="roundTo16(this)"
+                                    <label for="setting-ar-slot-1-h" class="text-[10px] text-zinc-400 font-medium w-4 text-center">H</label>
+                                    <input type="number" id="setting-ar-slot-1-h" aria-label="Slot 1 height" step="16" onchange="roundTo16(this)"
                                         class="w-full bg-zinc-900 border border-zinc-800 text-xs p-2 rounded text-center text-zinc-300 outline-none focus:border-orange-500">
                                 </div>
                                 <div class="flex items-center gap-2">
-                                    <span class="text-[10px] text-zinc-500 font-medium w-4 text-center">W</span>
-                                    <input type="number" id="setting-ar-slot-1-w" step="16" onchange="roundTo16(this)"
+                                    <label for="setting-ar-slot-1-w" class="text-[10px] text-zinc-400 font-medium w-4 text-center">W</label>
+                                    <input type="number" id="setting-ar-slot-1-w" aria-label="Slot 1 width" step="16" onchange="roundTo16(this)"
                                         class="w-full bg-zinc-900 border border-zinc-800 text-xs p-2 rounded text-center text-zinc-300 outline-none focus:border-orange-500">
                                 </div>
                             </div>
                             <!-- Slot 2 -->
                             <div class="bg-zinc-950 p-3 rounded border border-zinc-800">
-                                <select id="setting-ar-slot-2-name" class="w-full bg-zinc-900 border border-zinc-800 text-[10px] p-1 mb-3 rounded text-center text-zinc-300 outline-none focus:border-orange-500 font-bold" onchange="handleRatioChange(2)">
+                                <select id="setting-ar-slot-2-name" aria-label="Slot 2 aspect ratio" class="w-full bg-zinc-900 border border-zinc-800 text-[10px] p-1 mb-3 rounded text-center text-zinc-300 outline-none focus:border-orange-500 font-bold" onchange="handleRatioChange(2)">
                                     <optgroup label="Square">
                                         <option value="1:1">1:1</option>
                                     </optgroup>
@@ -404,19 +427,19 @@
                                     <option value="custom">Custom</option>
                                 </select>
                                 <div class="flex items-center gap-2 mb-2">
-                                    <span class="text-[10px] text-zinc-500 font-medium w-4 text-center">H</span>
-                                    <input type="number" id="setting-ar-slot-2-h" step="16" onchange="roundTo16(this)"
+                                    <label for="setting-ar-slot-2-h" class="text-[10px] text-zinc-400 font-medium w-4 text-center">H</label>
+                                    <input type="number" id="setting-ar-slot-2-h" aria-label="Slot 2 height" step="16" onchange="roundTo16(this)"
                                         class="w-full bg-zinc-900 border border-zinc-800 text-xs p-2 rounded text-center text-zinc-300 outline-none focus:border-orange-500">
                                 </div>
                                 <div class="flex items-center gap-2">
-                                    <span class="text-[10px] text-zinc-500 font-medium w-4 text-center">W</span>
-                                    <input type="number" id="setting-ar-slot-2-w" step="16" onchange="roundTo16(this)"
+                                    <label for="setting-ar-slot-2-w" class="text-[10px] text-zinc-400 font-medium w-4 text-center">W</label>
+                                    <input type="number" id="setting-ar-slot-2-w" aria-label="Slot 2 width" step="16" onchange="roundTo16(this)"
                                         class="w-full bg-zinc-900 border border-zinc-800 text-xs p-2 rounded text-center text-zinc-300 outline-none focus:border-orange-500">
                                 </div>
                             </div>
                             <!-- Slot 3 -->
                             <div class="bg-zinc-950 p-3 rounded border border-zinc-800">
-                                <select id="setting-ar-slot-3-name" class="w-full bg-zinc-900 border border-zinc-800 text-[10px] p-1 mb-3 rounded text-center text-zinc-300 outline-none focus:border-orange-500 font-bold" onchange="handleRatioChange(3)">
+                                <select id="setting-ar-slot-3-name" aria-label="Slot 3 aspect ratio" class="w-full bg-zinc-900 border border-zinc-800 text-[10px] p-1 mb-3 rounded text-center text-zinc-300 outline-none focus:border-orange-500 font-bold" onchange="handleRatioChange(3)">
                                     <optgroup label="Square">
                                         <option value="1:1">1:1</option>
                                     </optgroup>
@@ -437,13 +460,13 @@
                                     <option value="custom">Custom</option>
                                 </select>
                                 <div class="flex items-center gap-2 mb-2">
-                                    <span class="text-[10px] text-zinc-500 font-medium w-4 text-center">H</span>
-                                    <input type="number" id="setting-ar-slot-3-h" step="16" onchange="roundTo16(this)"
+                                    <label for="setting-ar-slot-3-h" class="text-[10px] text-zinc-400 font-medium w-4 text-center">H</label>
+                                    <input type="number" id="setting-ar-slot-3-h" aria-label="Slot 3 height" step="16" onchange="roundTo16(this)"
                                         class="w-full bg-zinc-900 border border-zinc-800 text-xs p-2 rounded text-center text-zinc-300 outline-none focus:border-orange-500">
                                 </div>
                                 <div class="flex items-center gap-2">
-                                    <span class="text-[10px] text-zinc-500 font-medium w-4 text-center">W</span>
-                                    <input type="number" id="setting-ar-slot-3-w" step="16" onchange="roundTo16(this)"
+                                    <label for="setting-ar-slot-3-w" class="text-[10px] text-zinc-400 font-medium w-4 text-center">W</label>
+                                    <input type="number" id="setting-ar-slot-3-w" aria-label="Slot 3 width" step="16" onchange="roundTo16(this)"
                                         class="w-full bg-zinc-900 border border-zinc-800 text-xs p-2 rounded text-center text-zinc-300 outline-none focus:border-orange-500">
                                 </div>
                             </div>
@@ -455,14 +478,14 @@
                             <h3 class="text-sm font-semibold text-zinc-300">Modify Image Tool</h3>
                             <label class="flex items-center cursor-pointer">
                                 <div class="relative">
-                                    <input type="checkbox" id="setting-modify-enabled" class="sr-only" onchange="toggleModifyTool()">
-                                    <div class="block bg-zinc-700 w-8 h-5 rounded-full"></div>
+                                    <input type="checkbox" id="setting-modify-enabled" aria-label="Enable Modify Image Tool" class="sr-only peer" onchange="toggleModifyTool()">
+                                    <div class="block bg-zinc-700 w-8 h-5 rounded-full peer-focus-visible:ring-2 peer-focus-visible:ring-orange-500 peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-zinc-900"></div>
                                     <div id="modify-toggle-dot" class="dot absolute left-1 top-1 bg-white w-3 h-3 rounded-full transition transform"></div>
                                 </div>
                             </label>
                         </div>
                         <p class="text-xs text-zinc-500 mb-3">When enabled, a "Modify" button appears after image generation, sending the output to the selected image-editing tool.</p>
-                        <select id="setting-modify-tool" disabled
+                        <select id="setting-modify-tool" aria-label="Modify image target tool" disabled
                             class="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-3 text-sm focus:border-orange-500 outline-none text-zinc-300 disabled:opacity-40 transition-opacity">
                             <option value="">Select a tool...</option>
                         </select>
@@ -473,7 +496,7 @@
                             <input type="checkbox" id="setting-scrub-metadata" checked>
                             Remove metadata from generated media
                         </label>
-                        <p class="text-xs text-zinc-500 mt-2">Applies across Orange, including API tools and ComfyUI outputs. Enabled by default.</p>
+                        <p class="text-xs text-zinc-500 mt-2">Enabled by default. Orange removes embedded metadata before serving outputs. Some audio and video formats require FFmpeg on the Orange host.</p>
                     </div>
 
                     <section id="api-providers-section" class="pt-4 border-t border-zinc-800/50" aria-label="API Keys">
@@ -529,14 +552,14 @@
                                     <input id="listener-port" type="number" min="1" max="65535" step="1" required disabled class="w-28 bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2">
                                 </label>
                             </div>
-                            <label class="flex items-center gap-2 text-sm text-zinc-300">
-                                <input id="listener-lan-http" type="checkbox" aria-describedby="listener-lan-http-help" disabled>
-                                Allow HTTP access from the private LAN
-                            </label>
-                            <p id="listener-lan-http-help" class="ml-5 max-w-md text-xs leading-relaxed text-zinc-400">
-                                <span class="block">Allows remote Admin in Open LAN and remote access in Team.</span>
-                                <span class="block">HTTP sends passwords and session cookies unencrypted.</span>
-                            </p>
+                            <p id="listener-mode-help" class="max-w-lg text-xs leading-relaxed text-zinc-400"></p>
+                            <div id="listener-lan-http-row" class="hidden space-y-1">
+                                <label class="flex items-center gap-2 text-sm text-zinc-300">
+                                    <input id="listener-lan-http" type="checkbox" aria-describedby="listener-lan-http-help" disabled>
+                                    <span id="listener-lan-http-label">Allow remote Admin over LAN HTTP</span>
+                                </label>
+                                <p id="listener-lan-http-help" class="ml-5 max-w-lg text-xs leading-relaxed text-zinc-400"></p>
+                            </div>
                             <fieldset id="team-owner-setup" class="hidden max-w-md space-y-3 rounded-xl border border-zinc-800 px-4 pb-4">
                                 <legend class="px-2 text-sm font-medium text-zinc-200">First Team owner</legend>
                                 <p class="text-xs leading-relaxed text-zinc-400">Use this account to sign in after switching to Team mode.</p>
@@ -556,6 +579,29 @@
                                     </label>
                                 </div>
                             </fieldset>
+                            <section id="team-enterprise-status" class="hidden max-w-lg space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/40 p-4" aria-labelledby="team-enterprise-heading">
+                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                    <h4 id="team-enterprise-heading" class="text-sm font-medium text-zinc-200">Enterprise &amp; Organization Sign-In (OIDC)</h4>
+                                    <span id="team-enterprise-badge" class="rounded-full border px-2.5 py-0.5 text-xs font-medium"></span>
+                                </div>
+                                <p class="text-xs leading-relaxed text-zinc-400">Managed via server environment variables so OIDC secrets and reverse-proxy trust stay outside the web UI.</p>
+                                <dl id="team-enterprise-details" class="grid grid-cols-1 sm:grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs"></dl>
+                                <ul id="team-enterprise-issues" class="hidden list-disc space-y-1 pl-5 text-xs text-amber-300"></ul>
+                                <details id="team-enterprise-env-guide" class="text-xs text-zinc-400">
+                                    <summary class="cursor-pointer font-medium text-zinc-300 hover:text-zinc-100">Environment variables reference</summary>
+                                    <div class="mt-2 space-y-1.5 leading-relaxed">
+                                        <p>Register Orange as a confidential web client with authorization code flow, <code class="text-zinc-300">S256</code> PKCE, <code class="text-zinc-300">RS256</code> ID tokens, and callback path <code class="text-zinc-300">/api/team/oidc/callback</code>.</p>
+                                        <ul class="list-disc space-y-1 pl-5 font-mono text-[11px] text-zinc-300">
+                                            <li>ORANGE_TEAM_ORIGIN — Exact HTTPS origin (e.g. https://orange.example.com)</li>
+                                            <li>ORANGE_TEAM_PROXY_IPS — Trusted reverse-proxy IP address (e.g. 127.0.0.1)</li>
+                                            <li>ORANGE_OIDC_ISSUER — Provider exact HTTPS issuer URL</li>
+                                            <li>ORANGE_OIDC_CLIENT_ID — OIDC client ID</li>
+                                            <li>ORANGE_OIDC_CLIENT_SECRET — OIDC client secret</li>
+                                            <li>ORANGE_OIDC_TOKEN_AUTH_METHOD — Optional (client_secret_basic or client_secret_post)</li>
+                                        </ul>
+                                    </div>
+                                </details>
+                            </section>
                             <p id="listener-status" class="pt-3 text-sm text-zinc-400" role="status">Loading listener settings…</p>
                         </div>
                         <p id="listener-reconnect" class="hidden mb-4 text-sm text-zinc-400" role="status"></p>
@@ -634,19 +680,19 @@
 
                     <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
                         <div class="space-y-1">
-                            <label class="text-xs font-medium text-zinc-400 uppercase">Tool ID</label>
+                            <label for="edit-tool-id" class="text-xs font-medium text-zinc-400 uppercase">Tool ID</label>
                             <input type="text" id="edit-tool-id"
                                 class="w-full bg-zinc-950 border border-zinc-800 rounded-lg p-3 text-sm focus:border-orange-600 focus:ring-1 focus:ring-orange-600 outline-none"
                                 placeholder="e.g., custom-gen">
                         </div>
                         <div class="space-y-1">
-                            <label class="text-xs font-medium text-zinc-400 uppercase">Display Name</label>
+                            <label for="edit-tool-name" class="text-xs font-medium text-zinc-400 uppercase">Display Name</label>
                             <input type="text" id="edit-tool-name"
                                 class="w-full bg-zinc-950 border border-zinc-800 rounded-lg p-3 text-sm focus:border-orange-600 focus:ring-1 outline-none"
                                 placeholder="e.g., Custom Generator">
                         </div>
                         <div class="space-y-1">
-                            <label class="text-xs font-medium text-zinc-400 uppercase">Output Type</label>
+                            <label for="edit-tool-output-type" class="text-xs font-medium text-zinc-400 uppercase">Output Type</label>
                             <select id="edit-tool-output-type"
                                 class="w-full bg-zinc-950 border border-zinc-800 rounded-lg p-3 text-sm focus:border-orange-600 focus:ring-1 outline-none text-zinc-300">
                                 <option value="image">Image</option>
@@ -657,7 +703,7 @@
                     </div>
 
                     <div class="space-y-1">
-                        <label class="text-xs font-medium text-zinc-400 uppercase">Workflow File (.json)</label>
+                        <label for="edit-tool-file" class="text-xs font-medium text-zinc-400 uppercase">Workflow File (.json)</label>
                         <input type="text" id="edit-tool-file" list="tool-workflow-files"
                             class="w-full bg-zinc-950/50 border border-zinc-800 rounded-lg p-3 text-sm outline-none text-zinc-300">
                     </div>
@@ -680,16 +726,16 @@
                                 </label>
                             </div>
                             <div class="space-y-1">
-                                <label class="text-[10px] text-zinc-500 font-bold uppercase tracking-wider block">Model Override (optional)</label>
+                                <label for="edit-tool-llm-model" class="text-[10px] text-zinc-400 font-bold uppercase tracking-wider block">Model Override (optional)</label>
                                 <select id="edit-tool-llm-model" class="w-full bg-zinc-950 border border-zinc-800 rounded-lg p-2.5 text-xs focus:border-orange-500 outline-none text-zinc-300">
                                     <option value="">Use default global model</option>
                                 </select>
                                 <div id="edit-tool-llm-model-custom-container" class="hidden mt-2 animate-in fade-in duration-200">
-                                    <input type="text" id="edit-tool-llm-model-custom" placeholder="Type custom model override..." class="w-full bg-zinc-950 border border-zinc-800 rounded-lg p-2.5 text-xs focus:border-orange-500 outline-none text-zinc-300">
+                                    <input type="text" id="edit-tool-llm-model-custom" aria-label="Custom model override" placeholder="Type custom model override..." class="w-full bg-zinc-950 border border-zinc-800 rounded-lg p-2.5 text-xs focus:border-orange-500 outline-none text-zinc-300">
                                 </div>
                             </div>
                             <div class="space-y-1">
-                                <label class="text-[10px] text-zinc-500 font-bold uppercase tracking-wider block">System Instructions Override (optional)</label>
+                                <label for="edit-tool-llm-systemprompt" class="text-[10px] text-zinc-400 font-bold uppercase tracking-wider block">System Instructions Override (optional)</label>
                                 <textarea id="edit-tool-llm-systemprompt" rows="3" placeholder="Leave blank to use default global system prompt" class="w-full bg-zinc-950 border border-zinc-800 rounded-lg p-2.5 text-xs focus:border-orange-500 outline-none text-zinc-300 resize-none"></textarea>
                             </div>
                         </div>
@@ -752,10 +798,10 @@
         </div>
 
         <!-- Gallery Modal UI -->
-        <div id="gallery-modal" class="hidden fixed inset-0 z-50 bg-black/90 backdrop-blur-sm flex items-center justify-center p-4">
-            <button id="gallery-modal-close" class="absolute top-4 right-4 text-zinc-400 hover:text-white p-2 bg-zinc-900/50 rounded-full transition-colors z-10"><i data-lucide="x" class="w-6 h-6"></i></button>
-            <button id="gallery-modal-prev" class="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white p-3 bg-zinc-900/50 hover:bg-zinc-800 rounded-full transition-colors z-10 hidden md:block"><i data-lucide="chevron-left" class="w-8 h-8"></i></button>
-            <button id="gallery-modal-next" class="absolute right-4 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white p-3 bg-zinc-900/50 hover:bg-zinc-800 rounded-full transition-colors z-10 hidden md:block"><i data-lucide="chevron-right" class="w-8 h-8"></i></button>
+        <div id="gallery-modal" role="dialog" aria-modal="true" aria-label="Media preview" class="hidden fixed inset-0 z-50 bg-black/90 backdrop-blur-sm flex items-center justify-center p-4">
+            <button id="gallery-modal-close" type="button" aria-label="Close media preview" class="absolute top-4 right-4 text-zinc-400 hover:text-white p-2 bg-zinc-900/50 rounded-full transition-colors z-10"><i data-lucide="x" class="w-6 h-6"></i></button>
+            <button id="gallery-modal-prev" type="button" aria-label="Previous output" class="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white p-3 bg-zinc-900/50 hover:bg-zinc-800 rounded-full transition-colors z-10 hidden md:block"><i data-lucide="chevron-left" class="w-8 h-8"></i></button>
+            <button id="gallery-modal-next" type="button" aria-label="Next output" class="absolute right-4 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white p-3 bg-zinc-900/50 hover:bg-zinc-800 rounded-full transition-colors z-10 hidden md:block"><i data-lucide="chevron-right" class="w-8 h-8"></i></button>
             
             <div class="flex flex-col md:flex-row w-full max-w-6xl h-full max-h-[85vh] bg-zinc-950 border border-zinc-800 rounded-2xl overflow-hidden shadow-2xl relative" onclick="event.stopPropagation()">
                 <div class="flex-1 bg-black flex items-center justify-center p-4 relative" id="gallery-modal-media-container">
@@ -799,7 +845,7 @@
 
     <!-- Script -->
     <script src="/static/tool-input-editor.js?v=4"></script>
-    <script src="/static/admin.js?v=19"></script>
+    <script src="/static/admin.js?v=25"></script>
     <script src="/static/workflow-pack-library.js?v=10"></script>
     <script src="/static/tool-config-layout.js?v=4"></script>
 </body>

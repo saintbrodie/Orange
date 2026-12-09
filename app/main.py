@@ -10,9 +10,9 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from app.api import admin, backend_status, db_admin, generate, generation_debug, generation_v2, llm_api, managed_prompt_enhancer, managed_runtime, media_providers, outputs, personalization, preflight, setup, status, workflow_assets, workflow_pack_admin, workflows
+from app.api import admin, backend_status, db_admin, generation_debug, generation_v2, llm_api, managed_prompt_enhancer, managed_runtime, media_providers, outputs, personalization, preflight, setup, status, workflow_assets, workflow_pack_admin, workflows
 from app.api import team as team_api
-from app.core import access, budgets, listener, team
+from app.core import access, budgets, comfy_archive, history_privacy, listener, team
 from app.core.backends import backend_manager
 from app.core.config import USER_CONFIG_PATH, load_config, restore_defaults, save_config
 from app.core.database import init_db
@@ -45,9 +45,13 @@ async def lifespan(_app: FastAPI):
     await job_manager.start()
     await backend_manager.start()
     runtime_validation_task = asyncio.create_task(validate_pending_managed_runtime())
+    team_tasks = [asyncio.create_task(worker()) for worker in (history_privacy.maintain, comfy_archive.maintain)] if access.is_team() else []
     try:
         yield
     finally:
+        for task in team_tasks:
+            task.cancel()
+        await asyncio.gather(*team_tasks, return_exceptions=True)
         if not runtime_validation_task.done():
             runtime_validation_task.cancel()
         await asyncio.gather(runtime_validation_task, return_exceptions=True)
@@ -56,11 +60,12 @@ async def lifespan(_app: FastAPI):
         await backend_manager.stop()
 
 
-app = FastAPI(title="ComfyUI Minimal Frontend - Orange", version="1.1.0", lifespan=lifespan)
+app = FastAPI(title="ComfyUI Minimal Frontend - Orange", version="1.3.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 _TEAM_PUBLIC_APIS = {
     "/api/team/login", "/api/team/session", "/api/team/accept-invitation", "/api/personalization",
+    "/api/team/oidc/status", "/api/team/oidc/start", "/api/team/oidc/invite", "/api/team/oidc/callback",
 }
 _TEAM_PUBLIC_ASSETS = ("/api/branding/", "/api/theme-assets/", "/api/theme-mascot/")
 _TEAM_PRIVATE_ADMIN_DATA = ("/api/admin/media", "/api/admin/db/", "/api/admin/generations/", "/api/admin/bulk-delete")
@@ -159,7 +164,6 @@ app.include_router(media_providers.router)
 app.include_router(generation_v2.router)
 app.include_router(llm_api.router)
 app.include_router(personalization.router)
-app.include_router(generate.router)
 app.include_router(status.router)
 app.include_router(db_admin.router)
 app.include_router(setup.router)
@@ -177,7 +181,7 @@ app.include_router(team_api.router)
 
 THEME_HEAD = (
     '    <script>(function(){try{var b=JSON.parse(localStorage.getItem("orange_theme_bootstrap")||"null");if(!b)return;if(b.theme==="botanical")b.theme="adventure";if(b.effect==="botanical")b.effect="adventure";var d=document.documentElement;if(b.theme)d.dataset.orangeTheme=b.theme;if(b.effect)d.dataset.orangeEffect=b.effect;if(b.motion)d.dataset.orangeMotion=b.motion;if(b.vars){Object.keys(b.vars).forEach(function(k){d.style.setProperty(k,b.vars[k]);});}}catch(e){}})();</script>\n'
-    '    <link rel="stylesheet" href="/static/theme.css?v=3">\n'
+    '    <link rel="stylesheet" href="/static/theme.css?v=4">\n'
     '    <link rel="stylesheet" href="/static/theme-legacy-bridge.css?v=2">\n'
     '    <link rel="stylesheet" href="/static/theme-effects-v2.css?v=12">\n'
     '    <link rel="stylesheet" href="/static/brand-theme.css?v=2">\n'
@@ -218,24 +222,30 @@ def serve_index(request: Request):
             content = f.read()
         if access.is_team():
             user = getattr(request.state, "team_user", None)
-            owner = user and user["role"] == "owner"
-            content = content.replace('href="/admin"><i data-lucide="settings" class="w-4 h-4"></i> Admin',
-                                      ('href="/admin?view=team"><i data-lucide="users" class="w-4 h-4"></i> Team' if owner
-                                       else 'href="/team"><i data-lucide="user" class="w-4 h-4"></i> Account'), 1)
+            role = user["role"] if user else None
+            nav_link = (
+                'href="/admin?view=team"><i data-lucide="settings" class="w-4 h-4"></i> Admin'
+                if role == "owner"
+                else 'href="/team"><i data-lucide="users" class="w-4 h-4"></i> Team'
+                if role == "operator"
+                else 'href="/team"><i data-lucide="user" class="w-4 h-4"></i> Account'
+            )
+            content = content.replace('href="/admin"><i data-lucide="settings" class="w-4 h-4"></i> Admin', nav_link, 1)
             content = content.replace("</head>",
-                                      '    <link rel="stylesheet" href="/static/team-history.css?v=1">\n'
-                                      '    <script src="/static/team-history.js?v=1" defer></script>\n</head>', 1)
+                                      '    <link rel="stylesheet" href="/static/team-history.css?v=5">\n'
+                                      '    <script src="/static/team-history.js?v=11" defer></script>\n</head>', 1)
         content = content.replace(
             "</head>",
             THEME_HEAD
             + '    <link rel="stylesheet" href="/static/responsive.css?v=1">\n'
-            + '    <link rel="stylesheet" href="/static/mobile-navigation.css?v=3">\n'
+            + '    <link rel="stylesheet" href="/static/mobile-navigation.css?v=4">\n'
+            + '    <link rel="stylesheet" href="/static/generation-workspace.css?v=6">\n'
             + "</head>",
         )
         content = content.replace(
             "</body>",
-            '    <script src="/static/result-actions.js?v=3"></script>\n'
-            '    <script src="/static/mobile-navigation.js?v=7"></script>\n'
+            '    <script src="/static/result-actions.js?v=5"></script>\n'
+            '    <script src="/static/mobile-navigation.js?v=13"></script>\n'
             "</body>",
         )
         return HTMLResponse(content=content)
@@ -261,7 +271,7 @@ def serve_admin():
         content = content.replace(
             "</head>",
             THEME_HEAD
-            + '    <link rel="stylesheet" href="/static/mobile-navigation.css?v=3">\n'
+            + '    <link rel="stylesheet" href="/static/mobile-navigation.css?v=5">\n'
             + '    <link rel="stylesheet" href="/static/admin-theme-overrides.css?v=1">\n</head>',
         )
         content = content.replace(
@@ -271,15 +281,15 @@ def serve_admin():
             '    <script src="/static/backend-status.js?v=3"></script>\n'
             '    <script src="/static/tool-ratios.js?v=1"></script>\n'
             '    <script src="/static/workflow-assets.js?v=2"></script>\n'
-            '    <script src="/static/personalization.js?v=5"></script>\n'
-            '    <script src="/static/personalization-tab-state.js?v=3"></script>\n'
+            '    <script src="/static/personalization.js?v=6"></script>\n'
+            '    <script src="/static/personalization-tab-state.js?v=4"></script>\n'
             '    <script src="/static/admin-layout.js?v=1"></script>\n'
-            '    <script src="/static/general-settings.js?v=2"></script>\n'
+            '    <script src="/static/general-settings.js?v=4"></script>\n'
             '    <script src="/static/media-providers.js?v=6"></script>\n'
             '    <script src="/static/managed-comfyui.js?v=5"></script>\n'
             '    <script src="/static/managed-prompt-enhancer.js?v=5"></script>\n'
             '    <script src="/static/llm-model-select.js?v=1"></script>\n'
-            '    <script src="/static/mobile-navigation.js?v=9"></script>\n'
+            '    <script src="/static/mobile-navigation.js?v=13"></script>\n'
             "</body>",
         )
         return HTMLResponse(content=content)

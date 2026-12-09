@@ -37,7 +37,8 @@ class ListenerSettingsTests(unittest.TestCase):
                     patch.object(listener, "RESTART_PATH", path / "restart"), \
                     patch.dict("os.environ", {"ORANGE_ACCESS_MODE": "local", "ORANGE_PORT": "7070",
                                               "ORANGE_RUNNING_ACCESS_MODE": "local", "ORANGE_RUNNING_PORT": "7070",
-                                              "ORANGE_RUNNING_LAN_HTTP": "0"}), \
+                                              "ORANGE_RUNNING_LAN_HTTP": "0",
+                                              "ORANGE_OIDC_CLIENT_SECRET": "keep-this-secret"}), \
                     patch.object(admin, "load_config", return_value={"adminKey": "test-owner"}), \
                     patch.object(admin.team, "has_active_owner", return_value=False), \
                     patch.object(listener, "check_port") as check_port:
@@ -45,6 +46,10 @@ class ListenerSettingsTests(unittest.TestCase):
                 endpoint = "/api/admin/system/listener"
                 headers = {"Authorization": "Bearer test-owner"}
                 self.assertEqual(client.get(endpoint).status_code, 401)
+                initial = client.get(endpoint, headers=headers).json()
+                self.assertIn("enterprise", initial)
+                self.assertTrue(initial["enterprise"]["oidc_client_secret_set"])
+                self.assertNotIn("keep-this-secret", str(initial))
                 self.assertEqual(client.put(endpoint, headers=headers, json={"mode": "team", "port": 8080}).status_code, 409)
                 self.assertEqual(client.put(endpoint, headers=headers, json={"mode": "local", "port": "8080"}).status_code, 422)
                 check_port.side_effect = OSError("busy")

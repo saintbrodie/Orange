@@ -129,7 +129,7 @@ def _summary(connection, month, limit, user_id=None):
             "blocked": _block_count(connection, month, user_id)}
 
 
-def reserve_cloud_job(job_id, user_id, tool, output_type):
+def reserve_cloud_job(job_id, user_id, tool, output_type, *, settings=None):
     month = month_key()
     key = price_key(tool)
     reason = None
@@ -152,7 +152,8 @@ def reserve_cloud_job(job_id, user_id, tool, output_type):
             connection.execute("""INSERT INTO team_budget_blocks (month, user_id, count) VALUES (?, ?, 1)
                 ON CONFLICT(month,user_id) DO UPDATE SET count=count+1""", (month, user_id))
         else:
-            access.insert_owned_generation(connection, job_id, user_id, tool["id"], tool["provider"], output_type)
+            access.insert_owned_generation(connection, job_id, user_id, tool["id"], tool["provider"], output_type,
+                                           settings=settings)
             connection.execute("""INSERT INTO team_spend (job_id, user_id, month, estimate_micros, state)
                 VALUES (?, ?, ?, ?, 'reserved')""", (job_id, user_id, month, estimate))
     if reason:
@@ -167,9 +168,14 @@ def mark_dispatched(job_id):
             raise RuntimeError("The paid generation has no active reservation.")
 
 
+def release_unbilled_dispatch(job_id):
+    with access.job_db() as connection:
+        connection.execute("UPDATE team_spend SET state='released' WHERE job_id=? AND state='dispatched'", (job_id,))
+
+
 def record_job_status(job_id, status, *, terminal=False, reported_micros=None):
     with access.job_db() as connection:
-        connection.execute("UPDATE generation_access SET status=? WHERE id=?", (status, job_id))
+        connection.execute("UPDATE generation_access SET status=? WHERE id=? AND owner_id IS NOT NULL", (status, job_id))
         if reported_micros is not None:
             connection.execute("""UPDATE team_spend SET state='reported', reported_micros=?
                 WHERE job_id=? AND state IN ('dispatched','estimated','reported')""", (reported_micros, job_id))
@@ -207,6 +213,8 @@ def report(user, tools, *, include_members=True):
             if include_members:
                 result["members"] = []
                 for member in team.list_users(connection):
+                    if user["role"] == "operator" and member["role"] != "member" and member["id"] != user_id:
+                        continue
                     summary, limit = account_usage(connection, month, member["id"], workspace)
                     result["members"].append({**member, **summary, "configured_limit_micros": limit})
         if user["role"] == "owner":

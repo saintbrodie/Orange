@@ -4,28 +4,30 @@ import json
 import os
 import re
 import secrets
-import shutil
 import sqlite3
 import subprocess
+import tempfile
 from collections import Counter
 from contextlib import closing
 from dataclasses import asdict
 
 import httpx
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, Response, UploadFile
-from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 
-from app.core.config import PROJECT_ROOT, get_comfy_servers, get_system_prompt, load_config, restore_defaults, save_config
+from app.core.config import PROJECT_ROOT, get_comfy_servers, get_system_prompt, is_reserved_workflow_file, load_config, restore_defaults, save_config
 from app.core.database import delete_usage, get_backend_for_prompt, get_db_path
 from app.core.outputs import collect_media_outputs
 from app.core import huggingface
-from app.core import access, listener, team
+from app.core import access, listener, oidc, team
+from app.core.analytics import period_filter
+from app.core.rate_limit import SlidingWindowRateLimiter
 
 router = APIRouter()
 
 MAX_WORKFLOW_UPLOAD_BYTES = 5 * 1024 * 1024
 MAX_DB_RESTORE_BYTES = 250 * 1024 * 1024
+_ADMIN_AUTH_FAILURES = SlidingWindowRateLimiter()
 
 
 async def verify_admin(authorization: str = Header(None), request: Request = None):
@@ -33,11 +35,15 @@ async def verify_admin(authorization: str = Header(None), request: Request = Non
         return team.request_user(request, "owner")
     config = load_config()
     expected_key = config.get("adminKey", "orangeadmin")
+    peer = request.client.host if request and request.client else "unknown"
     if access.is_open_lan() and expected_key == "orangeadmin" and request is not None:
-        peer = request.client.host if request.client else None
         if peer not in {"127.0.0.1", "::1"} and not access.allows_direct_lan_http(request):
             raise HTTPException(403, "Use localhost with the factory Admin Key, or enable LAN HTTP on the Orange host for direct private-LAN access.")
+    if _ADMIN_AUTH_FAILURES.is_limited(f"peer:{peer}", 15) or _ADMIN_AUTH_FAILURES.is_limited("all", 100):
+        raise HTTPException(429, "Too many invalid Admin key attempts. Try again in a minute.")
     if not authorization or not secrets.compare_digest(authorization.encode(), f"Bearer {expected_key}".encode()):
+        _ADMIN_AUTH_FAILURES.allow(f"peer:{peer}", 15)
+        _ADMIN_AUTH_FAILURES.allow("all", 100)
         raise HTTPException(status_code=401, detail="Unauthorized: Invalid admin key")
     return True
 
@@ -72,38 +78,30 @@ def _html_safe_log(row: dict | None) -> dict | None:
     return safe
 
 
-PERIOD_FILTERS = {
-    "all": "",
-    "today": "WHERE date(timestamp) = date('now')",
-    "weekly": "WHERE timestamp >= datetime('now', '-7 days')",
-    "monthly": "WHERE timestamp >= datetime('now', '-1 month')",
-    "quarterly": "WHERE timestamp >= datetime('now', '-3 months')",
-    "yearly": "WHERE timestamp >= datetime('now', '-1 year')",
-}
-
-
 @router.get("/api/admin/system/check-updates")
 def check_updates(_=Depends(verify_admin)):
+    git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     try:
-        subprocess.run(["git", "fetch"], check=True, capture_output=True, cwd=PROJECT_ROOT)
-        local = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=PROJECT_ROOT).decode().strip()
-        remote = subprocess.check_output(["git", "rev-parse", "@{u}"], cwd=PROJECT_ROOT).decode().strip()
+        subprocess.run(["git", "fetch"], check=True, capture_output=True, cwd=PROJECT_ROOT, timeout=30, env=git_env)
+        local = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=PROJECT_ROOT, timeout=15, env=git_env).decode().strip()
+        remote = subprocess.check_output(["git", "rev-parse", "@{u}"], cwd=PROJECT_ROOT, timeout=15, env=git_env).decode().strip()
         return {
             "update_available": local != remote,
             "current_version": local[:7],
             "remote_version": remote[:7],
         }
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Failed to check updates: {exc}")
+    except Exception:
+        raise HTTPException(status_code=500, detail="Failed to check updates.")
 
 
 @router.post("/api/admin/system/update")
 def apply_update(_=Depends(verify_admin)):
+    git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     try:
-        subprocess.run(["git", "pull", "--ff-only"], check=True, capture_output=True, cwd=PROJECT_ROOT)
+        subprocess.run(["git", "pull", "--ff-only"], check=True, capture_output=True, cwd=PROJECT_ROOT, timeout=60, env=git_env)
         return {"status": "success", "message": "Updated to latest version. Please restart the server."}
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Failed to update: {exc}")
+    except Exception:
+        raise HTTPException(status_code=500, detail="Failed to apply update.")
 
 
 @router.post("/api/admin/system/restart")
@@ -145,12 +143,13 @@ def get_listener_settings(request: Request, _=Depends(verify_admin)):
         pending = listener.configured_settings(fallback=active)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         raise HTTPException(500, "Orange could not read the listener settings.") from exc
-    return _listener_status(pending, active)
+    return _listener_status(pending, active, request)
 
 
-def _listener_status(pending, active):
+def _listener_status(pending, active, request=None):
     return {"active": asdict(active), "pending": asdict(pending), "managed": bool(os.environ.get("ORANGE_RUNNING_PORT")),
-            "team_owner_exists": team.has_active_owner(), "needs_launcher_relaunch": listener.needs_launcher_relaunch(pending)}
+            "team_owner_exists": team.has_active_owner(), "needs_launcher_relaunch": listener.needs_launcher_relaunch(pending),
+            "enterprise": oidc.enterprise_status(request)}
 
 
 def _parse_listener_change(payload, request, *, creating_owner=False):
@@ -167,17 +166,37 @@ def _parse_listener_change(payload, request, *, creating_owner=False):
     return settings, active
 
 
-def _save_listener_change(settings, active):
+def _save_listener_change(settings, active, request=None):
     try:
         listener.save_settings(settings)
     except OSError as exc:
         raise HTTPException(500, "Orange could not save the listener settings.") from exc
-    return _listener_status(settings, active)
+    return _listener_status(settings, active, request)
 
 
 @router.put("/api/admin/system/listener")
 def update_listener_settings(payload: dict, request: Request, _=Depends(verify_admin)):
-    return _save_listener_change(*_parse_listener_change(payload, request))
+    return _save_listener_change(*_parse_listener_change(payload, request), request)
+
+
+def _load_admin_media_records():
+    usage_logs = {}
+    try:
+        with closing(sqlite3.connect(get_db_path(), timeout=5.0)) as conn:
+            conn.row_factory = sqlite3.Row
+            try:
+                rows = conn.execute(
+                    "SELECT prompt_id, client_ip, tool_id, prompt, timestamp, backend_url "
+                    "FROM usage WHERE prompt_id IS NOT NULL"
+                ).fetchall()
+                for row in rows:
+                    usage_logs[row["prompt_id"]] = dict(row)
+            except sqlite3.OperationalError:
+                pass
+    except Exception:
+        pass
+    from app.core.media_jobs import list_completed
+    return usage_logs, list_completed()
 
 
 @router.get("/api/admin/media")
@@ -200,22 +219,7 @@ async def get_admin_media(_=Depends(verify_admin), request: Request = None, resp
     for result in results:
         hist_data.update(result)
 
-    usage_logs = {}
-    try:
-        with sqlite3.connect(get_db_path()) as conn:
-            conn.row_factory = sqlite3.Row
-            cursor = conn.cursor()
-            try:
-                cursor.execute(
-                    "SELECT prompt_id, client_ip, tool_id, prompt, timestamp, backend_url "
-                    "FROM usage WHERE prompt_id IS NOT NULL"
-                )
-                for row in cursor.fetchall():
-                    usage_logs[row["prompt_id"]] = _html_safe_log(dict(row))
-            except sqlite3.OperationalError:
-                pass
-    except Exception:
-        pass
+    usage_logs, completed_cloud = await run_in_threadpool(_load_admin_media_records)
 
     media_items = []
     for prompt_id, data in reversed(list(hist_data.items())):
@@ -235,12 +239,11 @@ async def get_admin_media(_=Depends(verify_admin), request: Request = None, resp
                     }
                 )
 
-    from app.core.media_jobs import list_completed
-    for row in list_completed():
+    for row in completed_cloud:
         items = json.loads(row.pop("outputs"))
         if items:
-            media_items.append({"prompt_id": row["prompt_id"], "filename": items[0]["filename"], "type": row["type"], "analytics": _html_safe_log(row)})
-    media_items.sort(key=lambda item: (item.get("analytics") or {}).get("timestamp", ""), reverse=True)
+            media_items.append({"prompt_id": row["prompt_id"], "filename": items[0]["filename"], "type": row["type"], "analytics": row})
+    media_items.sort(key=lambda item: (item.get("analytics") or {}).get("timestamp") or "", reverse=True)
     if access.is_open_lan() and request is not None and response is not None:
         access.grant_gallery_access(response, request)
     return {"media": media_items}
@@ -253,10 +256,8 @@ def clear_gallery_session(response: Response):
 
 
 @router.get("/api/admin/usage")
-def get_admin_usage(period: str = "all", export: bool = False, _=Depends(verify_analytics)):
-    date_filter = PERIOD_FILTERS.get(period)
-    if date_filter is None:
-        raise HTTPException(status_code=400, detail=f"Invalid period: {period}. Valid: {', '.join(PERIOD_FILTERS.keys())}")
+def get_admin_usage(period: str = "all", export: bool = False, summary_only: bool = False, _=Depends(verify_analytics)):
+    date_filter = period_filter(period)
     aggregate_only = isinstance(_, dict) and _["role"] == "operator"
     if export and aggregate_only:
         raise HTTPException(403, "Usage exports are available to owners.")
@@ -274,7 +275,7 @@ def get_admin_usage(period: str = "all", export: bool = False, _=Depends(verify_
             conn.row_factory = sqlite3.Row
             conn.execute("BEGIN")
             limit = "" if export else "LIMIT 500"
-            rows = [] if aggregate_only else [dict(row) for row in conn.execute(
+            rows = [] if aggregate_only or (summary_only and not export) else [dict(row) for row in conn.execute(
                 f"{generations} SELECT * FROM generations ORDER BY timestamp DESC, id DESC {limit}",
             )]
             groups = conn.execute(f"""{generations}
@@ -289,8 +290,8 @@ def get_admin_usage(period: str = "all", export: bool = False, _=Depends(verify_
                 counts[row[column]] += row["count"]
             summary[name] = [{column: value, "count": count} for value, count in counts.most_common()]
         return summary
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+    except Exception:
+        raise HTTPException(status_code=500, detail="Could not load usage analytics.")
 
 
 @router.get("/api/admin/huggingface-token")
@@ -369,7 +370,7 @@ async def _save_admin_settings(request, *, creating_owner=False):
             raise HTTPException(500, "Orange could not save the Team owner.") from exc
     result = {"status": "success"}
     if listener_change:
-        result["listenerSettings"] = _save_listener_change(*listener_change)
+        result["listenerSettings"] = _save_listener_change(*listener_change, request)
     return result
 
 
@@ -383,18 +384,31 @@ async def setup_team_owner(request: Request, _=Depends(verify_admin)):
     return await _save_admin_settings(request, creating_owner=True)
 
 
+def _safe_workflow_filename(filename: str) -> str:
+    raw = str(filename or "").strip()
+    safe_name = os.path.basename(raw)
+    if not safe_name or safe_name != raw or "\\" in raw or "/" in raw or not safe_name.lower().endswith(".json"):
+        raise HTTPException(status_code=400, detail="Only .json workflow files are allowed")
+    if is_reserved_workflow_file(safe_name):
+        raise HTTPException(status_code=400, detail="Cannot access or modify reserved configuration files")
+    return safe_name
+
+
 @router.get("/api/admin/workflows")
 def list_admin_workflows(_=Depends(verify_admin)):
     workflows_dir = os.path.join(PROJECT_ROOT, "workflows")
-    files = [f for f in os.listdir(workflows_dir) if f.endswith(".json") and f != "workflows-config.json"]
+    files = [
+        f for f in os.listdir(workflows_dir)
+        if f.lower().endswith(".json") and not is_reserved_workflow_file(f) and os.path.isfile(os.path.join(workflows_dir, f))
+    ]
     return {"files": files}
 
 
 @router.get("/api/admin/workflows/{filename}")
 def get_admin_workflow(filename: str, _=Depends(verify_admin)):
-    safe_name = os.path.basename(filename)
+    safe_name = _safe_workflow_filename(filename)
     path = os.path.join(PROJECT_ROOT, "workflows", safe_name)
-    if not os.path.exists(path):
+    if not os.path.isfile(path):
         raise HTTPException(status_code=404, detail="File not found")
     with open(path, "r", encoding="utf-8") as f:
         return json.load(f)
@@ -402,12 +416,9 @@ def get_admin_workflow(filename: str, _=Depends(verify_admin)):
 
 @router.delete("/api/admin/workflows/{filename}")
 def delete_admin_workflow(filename: str, _=Depends(verify_admin)):
-    safe_name = os.path.basename(filename)
-    if safe_name == "workflows-config.json":
-        raise HTTPException(status_code=400, detail="Cannot delete config")
-
+    safe_name = _safe_workflow_filename(filename)
     path = os.path.join(PROJECT_ROOT, "workflows", safe_name)
-    if os.path.exists(path):
+    if os.path.isfile(path):
         os.remove(path)
         return {"status": "success"}
     raise HTTPException(status_code=404, detail="File not found")
@@ -428,7 +439,7 @@ async def _delete_single_prompt(prompt_id: str, client: httpx.AsyncClient, all_s
         if not target_url:
             continue
         try:
-            await client.post(f"{target_url}/history", json={"delete": [prompt_id]})
+            await client.post(f"{str(target_url).rstrip('/')}/history", json={"delete": [prompt_id]})
         except Exception:
             pass
     delete_usage(prompt_id)
@@ -436,7 +447,9 @@ async def _delete_single_prompt(prompt_id: str, client: httpx.AsyncClient, all_s
 
 @router.post("/api/admin/bulk-delete")
 async def bulk_delete_media(payload: dict, _=Depends(verify_admin)):
-    prompt_ids = payload.get("prompt_ids", [])
+    prompt_ids = payload.get("prompt_ids", []) if isinstance(payload, dict) else None
+    if not isinstance(prompt_ids, list) or len(prompt_ids) > 500 or not all(isinstance(pid, str) and pid for pid in prompt_ids):
+        raise HTTPException(status_code=400, detail="prompt_ids must be a list of up to 500 prompt ID strings.")
     servers = get_comfy_servers()
     async with httpx.AsyncClient(timeout=5.0) as client:
         for prompt_id in prompt_ids:
@@ -454,11 +467,7 @@ async def delete_media(prompt_id: str, _=Depends(verify_admin)):
 
 @router.post("/api/admin/workflows/upload")
 async def upload_admin_workflow(request: Request, file: UploadFile = File(...), _=Depends(verify_admin)):
-    safe_name = os.path.basename(file.filename or "")
-    if not safe_name.lower().endswith(".json"):
-        raise HTTPException(status_code=400, detail="Only .json files are allowed")
-    if safe_name == "workflows-config.json":
-        raise HTTPException(status_code=400, detail="Cannot overwrite config file")
+    safe_name = _safe_workflow_filename(os.path.basename(file.filename or ""))
 
     content = await _read_limited_upload(file, MAX_WORKFLOW_UPLOAD_BYTES, "Workflow")
     try:
@@ -466,10 +475,12 @@ async def upload_admin_workflow(request: Request, file: UploadFile = File(...), 
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise HTTPException(status_code=400, detail=f"Invalid JSON file: {exc}")
 
-    path = os.path.join(PROJECT_ROOT, "workflows", safe_name)
-    tmp_path = path + ".tmp"
+    workflows_dir = os.path.join(PROJECT_ROOT, "workflows")
+    os.makedirs(workflows_dir, exist_ok=True)
+    path = os.path.join(workflows_dir, safe_name)
+    fd, tmp_path = tempfile.mkstemp(prefix=f".{safe_name}.", suffix=".tmp", dir=workflows_dir)
     try:
-        with open(tmp_path, "wb") as f:
+        with os.fdopen(fd, "wb") as f:
             f.write(content)
             f.flush()
             os.fsync(f.fileno())
@@ -492,110 +503,20 @@ def admin_restore_defaults(overwrite: bool = False, _=Depends(verify_admin)):
     return {"status": "success", "message": "Default workflows restored."}
 
 
-@router.get("/api/admin/db/backup")
-def backup_db(_=Depends(verify_admin)):
-    db_path = get_db_path()
-    if not os.path.exists(db_path):
-        raise HTTPException(status_code=404, detail="Database not found")
-    return FileResponse(path=db_path, filename="usage_logs_backup.db", media_type="application/octet-stream")
-
-
-@router.post("/api/admin/db/restore")
-async def restore_db(request: Request, file: UploadFile = File(...), _=Depends(verify_admin)):
-    if not (file.filename or "").lower().endswith(".db"):
-        raise HTTPException(status_code=400, detail="Only .db files are allowed")
-
-    db_path = get_db_path()
-    content = await _read_limited_upload(file, MAX_DB_RESTORE_BYTES, "Database backup")
-    tmp_path = db_path + ".upload_tmp"
-
-    try:
-        with open(tmp_path, "wb") as f:
-            f.write(content)
-            f.flush()
-            os.fsync(f.fileno())
-
-        with sqlite3.connect(tmp_path) as conn:
-            cursor = conn.cursor()
-            cursor.execute("PRAGMA table_info(usage)")
-            columns = {row[1] for row in cursor.fetchall()}
-            required_columns = {"id", "timestamp", "client_ip", "tool_id", "prompt"}
-            if not required_columns.issubset(columns):
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Invalid database schema. Missing columns: {required_columns - columns}",
-                )
-    except sqlite3.DatabaseError as exc:
-        try:
-            os.remove(tmp_path)
-        except OSError:
-            pass
-        raise HTTPException(status_code=400, detail=f"Uploaded file is not a valid SQLite database: {exc}")
-
-    if os.path.exists(db_path):
-        shutil.copy2(db_path, db_path + ".bak")
-    shutil.move(tmp_path, db_path)
-    return {"status": "success"}
-
-
-@router.post("/api/admin/llm/models")
-async def get_llm_models(payload: dict, _=Depends(verify_admin)):
-    provider = payload.get("provider", "").lower()
-    base_url = payload.get("baseUrl")
-    api_key = payload.get("apiKey")
-
-    resolved_key = None
-    if provider == "openai":
-        resolved_key = os.environ.get("OPENAI_API_KEY")
-    elif provider == "gemini":
-        resolved_key = os.environ.get("GEMINI_API_KEY")
-    elif provider == "anthropic":
-        resolved_key = os.environ.get("ANTHROPIC_API_KEY")
-    if not resolved_key and api_key:
-        resolved_key = api_key
-
-    models = []
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            if provider == "ollama":
-                target_url = f"{base_url.rstrip('/')}/api/tags" if base_url else "http://127.0.0.1:11434/api/tags"
-                res = await client.get(target_url)
-                if res.status_code == 200:
-                    models = [m["name"] for m in res.json().get("models", [])]
-            elif provider == "openai":
-                target_url = f"{base_url.rstrip('/')}/models" if base_url else "https://api.openai.com/v1/models"
-                headers = {"Authorization": f"Bearer {resolved_key}"} if resolved_key else {}
-                res = await client.get(target_url, headers=headers)
-                if res.status_code == 200:
-                    models = [m["id"] for m in res.json().get("data", [])]
-            elif provider == "gemini":
-                if resolved_key:
-                    url_base = base_url.rstrip("/") if base_url else "https://generativelanguage.googleapis.com"
-                    res = await client.get(f"{url_base}/v1beta/models?key={resolved_key}")
-                    if res.status_code == 200:
-                        models = [m["name"].replace("models/", "") for m in res.json().get("models", [])]
-                if not models:
-                    models = ["gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.0-flash-exp", "gemini-2.5-flash", "gemini-2.5-pro"]
-            elif provider == "anthropic":
-                models = ["claude-3-5-sonnet-latest", "claude-3-5-haiku-latest", "claude-3-opus-latest"]
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Failed to fetch models: {exc}")
-
-    return {"models": models}
-
-
 @router.get("/api/admin/prompts/{tool_id}")
 def get_admin_prompt(tool_id: str, _=Depends(verify_admin)):
-    if not re.match(r"^[a-zA-Z0-9_\-]+$", tool_id):
+    if not re.fullmatch(r"[a-zA-Z0-9_\-]+", tool_id):
         raise HTTPException(status_code=400, detail="Invalid tool ID format")
     return {"prompt": get_system_prompt(tool_id)}
 
 
 @router.post("/api/admin/prompts/{tool_id}")
 def save_admin_prompt(tool_id: str, payload: dict, _=Depends(verify_admin)):
-    if not re.match(r"^[a-zA-Z0-9_\-]+$", tool_id):
+    if not re.fullmatch(r"[a-zA-Z0-9_\-]+", tool_id):
         raise HTTPException(status_code=400, detail="Invalid tool ID format")
-    prompt = payload.get("prompt", "")
+    prompt = payload.get("prompt", "") if isinstance(payload, dict) else ""
+    if not isinstance(prompt, str):
+        raise HTTPException(status_code=400, detail="Prompt must be a string")
 
     prompts_dir = os.path.join(PROJECT_ROOT, "workflows", "prompts")
     os.makedirs(prompts_dir, exist_ok=True)
@@ -609,9 +530,19 @@ def save_admin_prompt(tool_id: str, payload: dict, _=Depends(verify_admin)):
                 pass
         return {"status": "success", "message": "Prompt override removed."}
 
+    fd, tmp_path = tempfile.mkstemp(prefix=f".{tool_id}.", suffix=".tmp", dir=prompts_dir)
     try:
-        with open(file_path, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(prompt)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, file_path)
         return {"status": "success", "message": "Prompt saved successfully."}
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Failed to save prompt: {exc}")
+    except Exception:
+        raise HTTPException(status_code=500, detail="Failed to save prompt.")
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass

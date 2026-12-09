@@ -70,7 +70,7 @@ async def enhance_prompt(
     tool_id: str = Form(...),
 ):
     if not enhancement_allowed():
-        raise HTTPException(403, "Prompt enhancement is unavailable in Open LAN mode.")
+        raise HTTPException(403, "Cloud prompt enhancement is disabled in shared access modes. Enable it in Admin → Prompt Enhancement or use a local LLM.")
     tool = get_tool_settings(tool_id)
     if (not tool and is_team()) or (tool and not tool_allowed(tool, request)):
         raise HTTPException(403, "This tool is unavailable in the current access mode.")
@@ -89,8 +89,6 @@ async def enhance_prompt(
         )
 
     settings = _resolve_tool_llm(tool_id)
-    if is_team() and settings["provider"] != "managed":
-        raise HTTPException(403, "Team prompt enhancement uses Orange's managed local model.")
     print(
         f"Prompt enhancement request tool={tool_id} provider={settings['provider']} "
         f"model={settings['model']} base_url={settings['base_url']}"

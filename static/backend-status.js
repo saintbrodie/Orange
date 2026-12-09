@@ -139,7 +139,8 @@
 
     function settingsAreVisible() {
         const settingsContainer = document.getElementById('settings-container');
-        return !!settingsContainer && !settingsContainer.classList.contains('hidden') && !document.hidden;
+        const backendsPanel = document.getElementById('settings-panel-backends');
+        return !!settingsContainer && !settingsContainer.classList.contains('hidden') && !document.hidden && (!backendsPanel || !backendsPanel.hidden);
     }
 
     async function loadBackendHealth() {
@@ -183,7 +184,17 @@
     const generalTab = document.getElementById('tab-general');
     if (generalTab) {
         generalTab.addEventListener('click', () => {
-            window.setTimeout(loadBackendHealth, 0);
+            window.setTimeout(() => {
+                if (settingsAreVisible()) loadBackendHealth();
+            }, 0);
+        });
+    }
+    const backendsTab = document.getElementById('settings-tab-backends');
+    if (backendsTab) {
+        backendsTab.addEventListener('click', () => {
+            window.setTimeout(() => {
+                if (settingsAreVisible()) loadBackendHealth();
+            }, 0);
         });
     }
 

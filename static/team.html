@@ -9,10 +9,10 @@
     <link rel="stylesheet" href="/static/app-navigation.css?v=3">
     <script src="/static/lucide.min.js" defer></script>
     <!-- team assets -->
-    <link rel="stylesheet" href="/static/team.css?v=12">
-    <link rel="stylesheet" href="/static/team-history.css?v=1">
-    <script src="/static/team-history.js?v=2" defer></script>
-    <script src="/static/team.js?v=12" defer></script>
+    <link rel="stylesheet" href="/static/team.css?v=24">
+    <link rel="stylesheet" href="/static/team-history.css?v=5">
+    <script src="/static/team-history.js?v=11" defer></script>
+    <script src="/static/team.js?v=27" defer></script>
     <!-- team assets -->
 </head>
 <body class="team-page">
@@ -22,10 +22,12 @@
             <div><h1 id="team-brand-name" class="bg-gradient-to-br">Orange Team</h1></div>
         </a>
         <div id="team-nav" class="team-nav" hidden>
-            <a id="team-home-tab" class="orange-page-link" href="/team">Team</a>
-            <a id="team-analytics-tab" class="orange-page-link" href="/team?view=analytics" hidden>Analytics</a>
-            <a id="team-gallery-tab" class="orange-page-link" href="/team?view=gallery" hidden>Gallery</a>
-            <a class="orange-page-link" href="/"><i data-lucide="wand-2" aria-hidden="true"></i> Generate</a>
+            <div class="team-nav-tabs" role="group" aria-label="Team pages">
+                <a id="team-home-tab" class="orange-page-link" href="/team"><i data-lucide="users" aria-hidden="true"></i> Team</a>
+                <a id="team-analytics-tab" class="orange-page-link" href="/team?view=analytics" hidden><i data-lucide="bar-chart-2" aria-hidden="true"></i> Analytics</a>
+                <a id="team-gallery-tab" class="orange-page-link" href="/team?view=gallery" hidden><i data-lucide="image" aria-hidden="true"></i> Gallery</a>
+            </div>
+            <a class="orange-page-link orange-generate-link" href="/"><i data-lucide="wand-2" aria-hidden="true"></i> Generate</a>
             <button type="button" id="team-logout"><i data-lucide="log-out" aria-hidden="true"></i> Sign out</button>
         </div>
     </nav>
@@ -39,6 +41,8 @@
             <form id="team-login">
                 <h2 id="team-login-title">Sign in to Orange</h2>
                 <p id="team-login-message" class="team-muted team-login-message" hidden></p>
+                <a id="team-oidc-sign-in" class="team-oidc-sign-in" href="/api/team/oidc/start" hidden>Sign in with your organization</a>
+                <p id="team-login-divider" class="team-login-divider" hidden><span>or sign in with an Orange password</span></p>
                 <label for="team-handle">Username</label>
                 <input id="team-handle" name="handle" required maxlength="64" autocomplete="username" autocapitalize="none">
                 <label for="team-password">Password</label>
@@ -49,10 +53,11 @@
                 <h2>Accept invitation</h2>
                 <label id="team-accept-handle-label" for="team-accept-handle" hidden>Choose a username</label>
                 <input id="team-accept-handle" name="handle" minlength="3" maxlength="64" autocomplete="username" autocapitalize="none" required disabled hidden>
-                <label for="team-new-password">Choose a password</label>
+                <label id="team-new-password-label" for="team-new-password">Choose a password</label>
                 <input id="team-new-password" name="password" type="password" required minlength="12" maxlength="256" autocomplete="new-password" aria-describedby="team-password-help">
                 <p id="team-password-help" class="team-muted">Use at least 12 characters.</p>
-                <button class="team-primary" type="submit">Activate account</button>
+                <p id="team-accept-oidc-help" class="team-muted" hidden></p>
+                <button id="team-accept-submit" class="team-primary" type="submit">Activate account</button>
             </form>
         </section>
 
@@ -63,6 +68,17 @@
                 <p id="team-role" class="team-muted"></p>
                 <p id="team-own-memberships" class="team-muted"></p>
             </section>
+
+            <details id="team-oidc-account" class="team-panel team-disclosure" hidden>
+                <summary>Organization sign-in</summary>
+                <p id="team-oidc-account-status" class="team-muted"></p>
+                <form id="team-oidc-account-form" class="team-stack-form">
+                    <label for="team-oidc-password">Confirm your Orange password</label>
+                    <input type="password" id="team-oidc-password" name="password" required maxlength="256" autocomplete="current-password">
+                    <div><button type="submit" id="team-oidc-account-action">Link organization account</button></div>
+                </form>
+                <p id="team-oidc-feedback" role="status" class="team-muted"></p>
+            </details>
 
             <section id="team-management" class="team-panel" aria-labelledby="team-management-title" hidden>
                 <div class="team-heading">
@@ -116,15 +132,67 @@
                 </table></div>
             </section>
 
-            <section class="team-panel" aria-labelledby="team-history-title">
-                <div class="team-heading"><h2 id="team-history-title">My generations</h2><button type="button" id="team-refresh">Refresh</button></div>
-                <div class="team-table"><table>
-                    <thead><tr><th scope="col">Tool</th><th scope="col">Submitted</th><th scope="col">Status</th><th scope="col">Result</th></tr></thead>
-                    <tbody id="team-history"></tbody>
-                </table></div>
+            <section id="team-history-panel" class="team-panel" aria-labelledby="team-history-title" hidden>
+                <div class="team-heading">
+                    <h2 id="team-history-title">My generations</h2>
+                    <div class="team-actions team-history-toolbar">
+                        <div class="team-history-view" role="group" aria-label="History view">
+                            <button type="button" data-history-view="grid" aria-pressed="true"><i data-lucide="layout-grid" aria-hidden="true"></i> Grid</button>
+                            <button type="button" data-history-view="list" aria-pressed="false"><i data-lucide="list" aria-hidden="true"></i> List</button>
+                        </div>
+                        <button type="button" id="team-history-filter-toggle" aria-expanded="false" aria-controls="team-history-filters" hidden>Filters</button>
+                        <button type="button" id="team-refresh">Refresh</button>
+                        <button type="button" id="team-history-clear" class="team-remove" hidden>Clear my history</button>
+                    </div>
+                </div>
+                <div id="team-history-filters" class="team-history-filters" role="group" aria-label="History filters" hidden>
+                    <div id="team-history-person-field" class="team-person-field" hidden>
+                        <span id="team-history-person-label" class="team-filter-label">Person</span>
+                        <input type="hidden" id="team-history-person" value="">
+                        <button type="button" id="team-history-person-trigger" class="team-person-trigger" aria-labelledby="team-history-person-label team-history-person-value" aria-haspopup="listbox" aria-expanded="false" aria-controls="team-history-person-menu">
+                            <span id="team-history-person-value">All people</span>
+                            <i data-lucide="chevron-down" aria-hidden="true"></i>
+                        </button>
+                        <div id="team-history-person-menu" class="team-person-menu" hidden>
+                            <input id="team-history-person-search" type="search" role="combobox" aria-label="Search people" aria-autocomplete="list" aria-expanded="true" aria-controls="team-history-person-options" placeholder="Search people…" maxlength="64" autocomplete="off" spellcheck="false">
+                            <div id="team-history-person-options" class="team-person-options" role="listbox" aria-labelledby="team-history-person-label"></div>
+                            <p id="team-history-person-feedback" class="team-muted" role="status"></p>
+                        </div>
+                    </div>
+                    <label>Tool<select id="team-history-tool"><option value="">All tools</option></select></label>
+                    <label>Type<select id="team-history-type"><option value="">All types</option><option value="image">Image</option><option value="video">Video</option><option value="audio">Audio</option><option value="text">Text</option></select></label>
+                    <label>Status<select id="team-history-status"><option value="">All statuses</option><option value="completed">Completed</option><option value="active">In progress</option><option value="failed">Failed</option></select></label>
+                    <label>Date<select id="team-history-period"><option value="">All dates</option><option value="week">Last 7 days</option><option value="month">Last 30 days</option></select></label>
+                    <label>Sort<select id="team-history-order"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select></label>
+                </div>
+                <p id="team-history-message" class="team-muted team-history-message" role="status"></p>
+                <div id="team-history-results" aria-busy="true">
+                    <ul id="team-history" class="team-gallery-grid team-personal-gallery" aria-label="My generations"></ul>
+                    <div id="team-history-list" class="team-table team-history-list" hidden><table>
+                        <thead><tr><th scope="col">Generation</th><th scope="col">Date</th><th scope="col">Status</th><th scope="col">Result</th></tr></thead>
+                        <tbody id="team-history-rows"></tbody>
+                    </table></div>
+                </div>
+                <div class="team-heading team-history-pagination">
+                    <p id="team-history-feedback" class="team-muted" role="status"></p>
+                    <div id="team-history-pages" class="team-actions" hidden>
+                        <label for="team-history-size">Per page</label>
+                        <select id="team-history-size"><option>12</option><option selected>24</option><option>48</option></select>
+                        <div id="team-history-page-nav" class="team-actions" hidden>
+                            <button type="button" id="team-history-previous">Previous</button>
+                            <form id="team-history-jump" class="team-actions">
+                                <label for="team-history-page">Page</label>
+                                <input id="team-history-page" name="page" type="number" min="1" value="1" required aria-describedby="team-history-page-total">
+                                <span id="team-history-page-total" class="team-muted"></span>
+                                <button type="submit">Go</button>
+                            </form>
+                            <button type="button" id="team-history-next">Next</button>
+                        </div>
+                    </div>
+                </div>
             </section>
 
-            <details class="team-panel team-disclosure">
+            <details id="team-spend" class="team-panel team-disclosure">
                 <summary id="team-spend-title">API usage and budgets</summary>
                 <div class="team-heading"><h3>My API usage</h3><span class="team-muted" id="team-month"></span></div>
                 <dl class="team-metrics" id="team-own-totals"></dl>
@@ -178,6 +246,11 @@
                         <label for="team-profile-role-select">Role</label>
                         <div class="team-actions"><select id="team-profile-role-select" name="role"><option value="member">Member</option><option value="operator">Operator</option><option value="owner">Owner</option></select><button type="submit">Save</button></div>
                     </form>
+                    <form id="team-profile-generation-deletion" class="team-settings-group" hidden>
+                        <label class="team-permission-toggle"><input type="checkbox" id="team-profile-generation-delete" name="enabled" aria-describedby="team-profile-generation-delete-help"> Allow generation history deletion</label>
+                        <p id="team-profile-generation-delete-help" class="team-muted">Lets this account delete individual generations or clear its own history.</p>
+                        <div><button type="submit">Save permission</button></div>
+                    </form>
                     <div class="team-settings-group" id="team-profile-actions">
                         <h3>Account access</h3>
                         <div class="team-actions">
@@ -201,9 +274,31 @@
                 </details>
             </div>
         </div>
+        <section id="team-storage" class="team-panel" aria-labelledby="team-storage-title" hidden>
+            <div class="team-heading">
+                <h2 id="team-storage-title">Storage</h2>
+                <button type="button" id="team-storage-refresh" hidden>Refresh</button>
+            </div>
+            <section id="team-storage-admin" class="team-storage-section" aria-labelledby="team-storage-admin-title" hidden>
+                <h3 id="team-storage-admin-title">Result storage</h3>
+                <dl id="team-storage-usage" class="team-metrics"></dl>
+                <h3>ComfyUI backends</h3>
+                <p class="team-muted">Save a copy in Orange to keep results available when the backend is offline. Changing a backend setting keeps copies Orange already saved.</p>
+                <div id="team-storage-backends" class="team-storage-backends"></div>
+                <p id="team-storage-feedback" class="team-muted" role="status"></p>
+            </section>
+            <section id="team-history-privacy" class="team-storage-section team-history-privacy" aria-labelledby="team-history-privacy-title" hidden>
+                <h3 id="team-history-privacy-title">My history privacy</h3>
+                <label><input type="checkbox" id="team-save-history" aria-describedby="team-history-privacy-detail"> Save new generations in my history</label>
+                <p id="team-history-privacy-detail" class="team-muted"></p>
+                <button type="button" id="team-clear-history">Clear my history</button>
+                <p id="team-history-privacy-feedback" role="status" class="team-muted"></p>
+            </section>
+        </section>
+
         <section id="team-activity" class="team-panel" aria-labelledby="team-activity-title" hidden>
             <div class="team-heading">
-                <h2 id="team-activity-title">Generation activity</h2>
+                <h2 id="team-activity-title">Activity</h2>
                 <button id="team-activity-refresh" type="button">Refresh</button>
             </div>
             <form id="team-activity-filter" class="team-inline" role="search">
@@ -212,11 +307,10 @@
                 <button type="submit">Search</button>
             </form>
             <p id="team-activity-feedback" class="team-muted" role="status"></p>
-            <div id="team-activity-table" class="team-table" hidden><table>
-                <thead><tr><th scope="col">User</th><th scope="col">Tool</th><th scope="col">Submitted</th><th scope="col">Status</th></tr></thead>
+            <div id="team-activity-table" class="team-table"><table>
+                <thead><tr><th scope="col">User</th><th scope="col">ID</th><th scope="col">Time (Local)</th><th scope="col">Tool</th><th scope="col">Provider / Model</th><th scope="col">Status</th></tr></thead>
                 <tbody id="team-activity-rows"></tbody>
             </table></div>
-            <ul id="team-gallery-grid" class="team-gallery-grid" aria-label="Generated images" hidden></ul>
             <div class="team-actions team-activity-pages">
                 <button id="team-activity-previous" type="button">Previous</button>
                 <button id="team-activity-next" type="button">Next</button>
@@ -283,7 +377,12 @@
             <select id="team-invite-role" name="role"><option value="member">Member</option><option value="operator">Operator</option><option value="owner">Owner</option></select>
             <label for="team-invite-expiry">Expires at</label>
             <input id="team-invite-expiry" name="expires" type="datetime-local" required autofocus>
-            <p class="team-muted">Anyone with the link can choose a username and password before it expires.</p>
+            <label id="team-invite-auth-label" for="team-invite-auth" hidden>Sign-in method</label>
+            <select id="team-invite-auth" name="auth" aria-describedby="team-invite-auth-help" disabled hidden>
+                <option value="oidc">Organization sign-in</option>
+                <option value="password">Orange password</option>
+            </select>
+            <p id="team-invite-auth-help" class="team-muted">Anyone with the link can choose a username and password before it expires.</p>
             <button type="submit" class="team-primary">Create invite link</button>
         </form>
     </dialog>
@@ -293,6 +392,16 @@
         <div class="team-inline team-share-link"><input id="team-invitation-link" aria-labelledby="team-link-title" readonly><button type="button" id="team-copy">Copy link</button></div>
         <p id="team-invitation-expires" class="team-muted"></p>
     </dialog>
+    <dialog id="team-clear-history-dialog" class="team-panel team-form-dialog" aria-labelledby="team-clear-history-title">
+        <h2 id="team-clear-history-title">Clear your generation history?</h2>
+        <p id="team-clear-history-description"></p>
+        <p role="alert" class="team-error" hidden></p>
+        <div class="team-actions">
+            <form method="dialog"><button type="submit" autofocus>Cancel</button></form>
+            <button type="button" id="team-confirm-clear-history" class="team-remove">Clear history</button>
+        </div>
+    </dialog>
+
     <dialog id="team-result" class="orange-history-dialog" aria-labelledby="team-result-title">
         <header><h2 id="team-result-title">Generation result</h2><form method="dialog"><button type="submit">Close</button></form></header>
         <div id="team-result-content" aria-live="polite"></div>

@@ -4,7 +4,7 @@ import json
 import os
 import struct
 import time
-from urllib.parse import urlencode, urlparse, urlunparse
+from urllib.parse import quote, urlencode, urlparse, urlunparse
 
 import websockets
 from fastapi import APIRouter, HTTPException, Request
@@ -16,6 +16,9 @@ from app.core import access, team
 from app.core.access import authorize_generation, tool_allowed
 from app.core.config import get_base_workflow, get_comfy_servers, get_tool_settings
 from app.core.database import get_backend_for_prompt, update_usage_status
+from app.core.outputs import history_record_state as _history_record_state
+from app.core.outputs import snapshot_comfy_outputs
+from app.core.outputs import technical_execution_error as _technical_execution_error
 from app.core.terminal_events import emit_terminal_event_once
 
 router = APIRouter()
@@ -81,56 +84,18 @@ def _websocket_url(target_url: str, client_id: str) -> str:
     return urlunparse((scheme, parsed.netloc, path, "", urlencode({"clientId": client_id}), ""))
 
 
-def _technical_execution_error(event_data: dict) -> str:
-    details = {
-        "node_id": event_data.get("node_id"),
-        "node_type": event_data.get("node_type"),
-        "exception_type": event_data.get("exception_type"),
-        "exception_message": event_data.get("exception_message"),
-        "traceback": event_data.get("traceback"),
-    }
-    return json.dumps({key: value for key, value in details.items() if value}, ensure_ascii=False, default=str)[:8000]
-
-
-def _history_record_state(record: dict):
-    """Return (state, technical_error) for a ComfyUI history record."""
-    if not isinstance(record, dict):
-        return None, None
-
-    status = record.get("status") if isinstance(record.get("status"), dict) else {}
-    messages = status.get("messages", []) if isinstance(status, dict) else []
-
-    if isinstance(messages, list):
-        for item in reversed(messages):
-            if not isinstance(item, (list, tuple)) or len(item) < 2:
-                continue
-            event_type = item[0]
-            event_data = item[1] if isinstance(item[1], dict) else {}
-            if event_type == "execution_error":
-                return "error", _technical_execution_error(event_data)
-            if event_type == "execution_interrupted":
-                return "interrupted", json.dumps(event_data, ensure_ascii=False, default=str)[:8000]
-
-    if status.get("status_str") == "error":
-        return "error", json.dumps(status, ensure_ascii=False, default=str)[:8000]
-    if status.get("completed") is True:
-        return "completed", None
-    if record.get("outputs"):
-        return "completed", None
-    return None, None
-
-
 def _record_failure(prompt_id: str, target_url: str, status: str, technical_error: str) -> None:
     technical_error = technical_error or "No technical details were provided by ComfyUI."
-    print(f"ComfyUI job {prompt_id} on {target_url} ended with {status}: {technical_error}")
+    if not access.is_team():
+        print(f"ComfyUI job {prompt_id} on {target_url} ended with {status}: {technical_error}")
     update_usage_status(prompt_id, status, technical_error)
     access.update_owned_comfy_status(prompt_id, target_url, status)
 
 
-def _record_completion(prompt_id: str, announce: bool = True, *, target_url=None) -> None:
+def _record_completion(prompt_id: str, announce: bool = True, *, target_url=None, output_manifest=None) -> None:
     update_usage_status(prompt_id, "completed")
     if target_url:
-        access.update_owned_comfy_status(prompt_id, target_url, "completed")
+        access.update_owned_comfy_status(prompt_id, target_url, "completed", output_manifest=output_manifest)
     if announce:
         emit_terminal_event_once(
             f"generation-complete:{prompt_id}",
@@ -186,7 +151,12 @@ async def get_health(tool_id: str = None, request: Request = None):
     return JSONResponse(status_code=503, content={"status": "offline"})
 
 
-async def status_generator(request: Request, prompt_id: str, client_id: str, tool_id: str = None, *, target_url=None):
+async def status_generator(request: Request, prompt_id: str, client_id: str, tool_id: str = None, *,
+                           target_url=None, completed=False):
+    if completed:
+        yield json.dumps({"status": "completed"})
+        return
+
     queue = asyncio.Queue()
     monitoring_started = time.monotonic()
 
@@ -232,21 +202,24 @@ async def status_generator(request: Request, prompt_id: str, client_id: str, too
 
     target_url = (target_url or get_backend_for_prompt(prompt_id) or get_comfy_url()).rstrip("/")
     client = await get_backend_client()
+    keep_outputs = access.is_team()
 
     async def get_history_state():
         try:
-            response = await client.get(f"{target_url}/history/{prompt_id}", timeout=5.0)
+            response = await client.get(f"{target_url}/history/{quote(str(prompt_id), safe='')}", timeout=5.0)
             if response.status_code != 200:
-                return None, None
+                return None, None, None
             payload = response.json()
             record = payload.get(prompt_id) if isinstance(payload, dict) else None
-            return _history_record_state(record)
+            state, error = _history_record_state(record)
+            manifest = snapshot_comfy_outputs(record.get("outputs")) if keep_outputs and state == "completed" else None
+            return state, error, manifest
         except Exception:
-            return None, None
+            return None, None, None
 
-    initial_state, initial_error = await get_history_state()
+    initial_state, initial_error, manifest = await get_history_state()
     if initial_state == "completed":
-        _record_completion(prompt_id, announce=False, target_url=target_url)
+        _record_completion(prompt_id, announce=False, target_url=target_url, output_manifest=manifest)
         yield json.dumps({"status": "completed"})
         return
     if initial_state in {"error", "interrupted"}:
@@ -283,9 +256,9 @@ async def status_generator(request: Request, prompt_id: str, client_id: str, too
                                 await queue.put({"status": "queue", "position": index + 1})
                                 break
 
-                history_state, technical_error = await get_history_state()
+                history_state, technical_error, manifest = await get_history_state()
                 if history_state == "completed":
-                    _record_completion(prompt_id, target_url=target_url)
+                    _record_completion(prompt_id, target_url=target_url, output_manifest=manifest)
                     await queue.put({"status": "completed"})
                     return
                 if history_state in {"error", "interrupted"}:
@@ -322,13 +295,21 @@ async def status_generator(request: Request, prompt_id: str, client_id: str, too
                     event_type = data.get("type")
                     event_data = data.get("data", {})
                     event_prompt_id = event_data.get("prompt_id") if isinstance(event_data, dict) else None
-                    if event_prompt_id and event_prompt_id != prompt_id:
+                    if event_type == "progress":
+                        if event_prompt_id not in (None, prompt_id):
+                            continue
+                    elif event_prompt_id != prompt_id:
                         continue
 
                     if event_type == "executing":
                         node_id = event_data.get("node")
                         if node_id is None:
-                            _record_completion(prompt_id, target_url=target_url)
+                            manifest = None
+                            if keep_outputs:
+                                state, _, manifest = await get_history_state()
+                                if state != "completed":
+                                    return  # History polling handles the terminal state when it appears.
+                            _record_completion(prompt_id, target_url=target_url, output_manifest=manifest)
                             await queue.put({"status": "completed"})
                             return
                         class_type = node_map.get(str(node_id))
@@ -404,6 +385,7 @@ async def get_status(request: Request, prompt_id: str, client_id: str, tool_id: 
     if record is not None and record["provider"] == "comfyui":
         events = status_generator(
             request, record["prompt_id"], record["client_id"], record["tool_id"], target_url=record["backend_url"],
+            completed=record["status"] == "completed",
         )
     elif get_job(prompt_id):
         events = status_events(request, prompt_id)

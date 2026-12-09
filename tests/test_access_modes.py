@@ -1,4 +1,5 @@
 from contextlib import ExitStack
+from io import BytesIO
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -6,6 +7,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 import httpx
+from PIL import Image
 from sse_starlette.sse import AppStatus
 
 from app.api import admin, generation_v2, media_providers, outputs, status, workflows
@@ -104,10 +106,12 @@ class AccessModeTests(unittest.IsolatedAsyncioTestCase):
         tool = {"id": "comfy", "workflowFile": "test.json", "nodeMapping": {}}
         backend = "http://comfy.example"
         history = {"backend-prompt": {"outputs": {"1": {"images": [{"filename": "result.png"}]}}}}
+        png = BytesIO()
+        Image.new("RGB", (4, 4), "orange").save(png, "PNG")
         comfy = AsyncMock()
         comfy.get.side_effect = lambda url, **_: httpx.Response(
             200, json=history,
-        ) if "/history/" in url else httpx.Response(200, content=b"image")
+        ) if "/history/" in url else httpx.Response(200, content=png.getvalue())
         for name, value in {
             "get_tool_settings": tool,
             "get_base_workflow": {},
@@ -168,6 +172,9 @@ class AccessModeTests(unittest.IsolatedAsyncioTestCase):
         self.patch(patch.object(admin, "load_config", return_value={"adminKey": "test-owner"}))
         self.patch(patch.object(access, "load_config", return_value={"adminKey": "test-owner"}))
         request = {"tool_id": "cloud", "prompt": "private text"}
+        png = BytesIO()
+        Image.new("RGB", (4, 4), "orange").save(png, "PNG")
+        image_bytes = png.getvalue()
 
         async with self.browser() as first, self.browser() as second:
             self.assertEqual((await first.get("/api/workflows")).json()["tools"], [])
@@ -187,12 +194,12 @@ class AccessModeTests(unittest.IsolatedAsyncioTestCase):
             retry.assert_called_once()
 
             filename = f"{job_id}-0.png"
-            media_jobs.output_path(filename).write_bytes(b"image")
+            media_jobs.output_path(filename).write_bytes(image_bytes)
             media_jobs._update(job_id, "completed", outputs=[{"filename": filename, "media_type": "image/png"}])
             params = {"prompt_id": job_id, "client_id": "ignored"}
             self.assertEqual((await second.get("/api/status", params=params)).status_code, 404)
             self.assertIn('"completed"', (await first.get("/api/status", params=params)).text)
-            self.assertEqual((await first.get("/api/media", params=params)).content, b"image")
+            self.assertEqual((await first.get("/api/media", params=params)).content, image_bytes)
             self.assertEqual((await second.get("/api/media", params=params)).status_code, 404)
 
         self.patch(patch.object(access, "_machine_hostnames", return_value={"orange-pc.office.example"}))
@@ -201,7 +208,7 @@ class AccessModeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await owner.get("/api/output", params=params)).status_code, 404)
                 headers = {"Authorization": "Bearer test-owner"}
                 self.assertEqual((await owner.get("/api/admin/media", headers=headers)).status_code, 200)
-                self.assertEqual((await owner.get("/api/output", params=params)).content, b"image")
+                self.assertEqual((await owner.get("/api/output", params=params)).content, image_bytes)
                 await owner.delete("/api/admin/media/session")
                 self.assertEqual((await owner.get("/api/output", params=params)).status_code, 404)
 

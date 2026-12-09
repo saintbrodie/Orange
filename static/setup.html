@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Set up Orange</title>
   <link rel="icon" href="/static/orange-head.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/setup.css?v=4">
+  <link rel="stylesheet" href="/static/setup.css?v=6">
 </head>
 <body>
   <main class="shell">
@@ -14,29 +14,39 @@
         <img src="/static/orange-head.svg" alt="">
       </div>
       <div class="hero-copy">
-        <p class="eyebrow">FIRST RUN</p>
         <h1>Welcome to Orange</h1>
-        <p>Use cloud APIs, connect ComfyUI, or combine both behind simple generation tools.</p>
+        <p>Choose how you want to generate images and video.</p>
       </div>
     </header>
 
-    <section class="card" id="connection-card">
-      <div class="step">1</div>
+    <fieldset id="setup-mode" class="setup-mode">
+      <legend>Choose a setup path</legend>
+      <div class="setup-choices">
+        <label class="setup-choice">
+          <input type="radio" name="setup-mode" value="cloud" id="api-only" aria-labelledby="cloud-choice" aria-describedby="cloud-description">
+          <span><strong id="cloud-choice">Cloud APIs</strong><span id="cloud-description">Add a provider key in Admin after setup.</span></span>
+        </label>
+        <label class="setup-choice">
+          <input type="radio" name="setup-mode" value="comfy" id="comfy-mode" checked aria-labelledby="comfy-choice" aria-describedby="comfy-description">
+          <span><strong id="comfy-choice">ComfyUI</strong><span id="comfy-description">Connect an existing server and optionally add cloud tools later.</span></span>
+        </label>
+      </div>
+    </fieldset>
+
+    <section class="card" id="connection-card" data-comfy-only>
       <div class="content">
         <h2>Connect ComfyUI</h2>
-        <label class="hint"><input type="checkbox" id="api-only"> Use cloud APIs only — configure providers in Admin after setup</label>
         <div id="mode-copy" class="notice"></div>
         <label for="comfy-url">ComfyUI URL</label>
         <div class="row">
           <input id="comfy-url" value="http://127.0.0.1:8188" spellcheck="false">
           <button id="test-backend" class="secondary">Test &amp; scan</button>
         </div>
-        <p id="backend-result" class="status"></p>
+        <p id="backend-result" class="status" role="status"></p>
       </div>
     </section>
 
-    <section class="card">
-      <div class="step">2</div>
+    <section class="card" data-comfy-only>
       <div class="content">
         <h2>Choose tools <span class="optional-label">Optional</span></h2>
         <p class="hint setup-choice-copy">Install nothing if you already know what you want. Orange can scan the connected ComfyUI for models you already have, or you can add curated tools later from <strong>Admin → Tools → Curated Library</strong>.</p>
@@ -46,12 +56,14 @@
         <label for="models-root">ComfyUI models folder <span class="optional-label">Only needed for downloads</span></label>
         <input id="models-root" placeholder="Orange will try to detect this automatically">
         <p class="hint">Pinokio-managed installs fill this automatically. Existing or remote ComfyUI servers do not need a writable models path when Orange finds compatible models already installed.</p>
-        <p class="hint"><strong>Model precision is automatic:</strong> Orange will reuse a compatible declared variant you already have. For missing dependencies it prefers INT8 ConvRot on supported NVIDIA/ComfyUI installs, otherwise FP8 or BF16/FP16 according to the pack and hardware.</p>
+        <details class="setup-precision-details">
+          <summary>How Orange chooses model precision</summary>
+          <p class="hint"><strong>Model precision is automatic:</strong> Orange will reuse a compatible declared variant you already have. For missing dependencies it prefers INT8 ConvRot on supported NVIDIA/ComfyUI installs, otherwise FP8 or BF16/FP16 according to the pack and hardware.</p>
+        </details>
       </div>
     </section>
 
-    <section class="card">
-      <div class="step">3</div>
+    <section class="card" data-comfy-only>
       <div class="content">
         <h2>Prompt enhancement <span class="optional-label">Optional</span></h2>
         <p class="hint">Orange can expand short prompts locally without an API key. You can also configure Ollama, LM Studio, or a cloud API later.</p>
@@ -67,19 +79,20 @@
     </section>
 
     <section class="card">
-      <div class="step">4</div>
       <div class="content">
         <h2>Secure Admin</h2>
+        <p id="cloud-next" class="hint" hidden>Next, add a cloud provider key in <strong>Admin → General Settings → API Keys</strong>.</p>
         <label for="admin-key">Create an Admin password</label>
-        <input id="admin-key" type="password" minlength="8" autocomplete="new-password" placeholder="At least 8 characters">
+        <input id="admin-key" type="password" minlength="8" autocomplete="new-password" placeholder="At least 8 characters" aria-describedby="admin-key-error">
+        <p id="admin-key-error" class="status error" role="status"></p>
       </div>
     </section>
 
     <section class="finish">
       <button id="finish-setup" class="primary">Finish setup</button>
-      <p id="setup-result" class="status"></p>
+      <p id="setup-result" class="status" role="status"></p>
     </section>
   </main>
-  <script src="/static/setup.js?v=7"></script>
+  <script src="/static/setup.js?v=9"></script>
 </body>
 </html>

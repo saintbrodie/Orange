@@ -51,7 +51,7 @@ Orange starts the local server on demand the first time Managed Local is actuall
 
 ## Installation and state
 
-Managed Local can be selected during first-run setup or installed later from **Admin → General Settings → AI Prompt Enhancer**.
+Managed Local can be selected during first-run setup or installed later from **Admin → General Settings → Prompt Enhancement**.
 
 Installation is backgrounded and reports:
 
@@ -64,7 +64,7 @@ Installation is backgrounded and reports:
 
 If Orange restarts during installation, the state is marked interrupted and the Admin UI offers Retry. Completed files are reused.
 
-The **Remove local model** action stops the private llama.cpp process and deletes only Orange's managed prompt-enhancer runtime. It does not touch ComfyUI models, Ollama, LM Studio, or other local LLM installations.
+The **Remove internal model** action stops the private llama.cpp process and deletes only Orange's managed prompt-enhancer runtime. It does not touch ComfyUI models, Ollama, LM Studio, or other local LLM installations.
 
 ## Provider behavior
 

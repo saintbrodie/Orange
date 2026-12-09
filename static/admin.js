@@ -1,6 +1,15 @@
 lucide.createIcons();
 const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
 
+        function escapeHtml(value) {
+            return String(value ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#039;');
+        }
+
         window.roundTo16 = function(el) {
             let val = parseInt(el.value);
             if (isNaN(val)) return;
@@ -164,6 +173,10 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
                 });
                 e.target.className = "period-btn px-3 py-1.5 rounded-md text-xs font-medium bg-zinc-800 text-zinc-100 shadow-sm transition-colors";
                 currentPeriod = e.target.getAttribute('data-period');
+                if (orangeTeamMode && teamContainer.dataset.view === 'analytics') {
+                    teamContainer.dataset.period = currentPeriod;
+                    teamContainer.dispatchEvent(new Event('orange:team-view'));
+                }
                 if (currentKey || orangeTeamMode) {
                     fetchData(currentKey);
                 }
@@ -223,7 +236,9 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
 
             try {
                 const headers = orangeTeamMode ? {} : { Authorization: 'Bearer ' + key };
-                const res = await fetch('/api/admin/usage?period=' + currentPeriod, { headers });
+                const requestedPeriod = currentPeriod;
+                const filters = new URLSearchParams({ period: requestedPeriod, summary_only: orangeTeamMode });
+                const res = await fetch(`/api/admin/usage?${filters}`, { headers });
                 if (orangeTeamMode && (res.status === 401 || res.status === 403)) {
                     location.replace('/team');
                     return;
@@ -252,14 +267,15 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
                     logoutBtn.classList.remove('hidden');
                     adminMenu.classList.remove('hidden');
                     adminMenu.classList.add('flex');
-                    const requested = orangeTeamMode && new URLSearchParams(location.search).get('view');
+                    const params = new URLSearchParams(location.search);
+                    const requested = params.get('settings') === 'keys' ? 'general' : orangeTeamMode && params.get('view');
                     const savedTab = requested || localStorage.getItem('orange_admin_tab') || 'general';
                     const tabMap = { general: tabGeneral, tools: tabTools, analytics: tabAnalytics, gallery: tabGallery };
-                    if (orangeTeamMode) tabMap.team = tabTeam;
+                    if (orangeTeamMode) Object.assign(tabMap, { team: tabTeam, storage: tabStorage });
                     (Object.hasOwn(tabMap, savedTab) ? tabMap[savedTab] : tabGeneral).click();
                 }
 
-                renderDashboard(data);
+                if (requestedPeriod === currentPeriod) renderDashboard(data);
             } catch {
                 loginErrorMessage.textContent = 'Orange could not load Admin. Check the connection and try again.';
                 loginError.classList.remove('hidden');
@@ -471,6 +487,35 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
             anthropic: "https://api.anthropic.com"
         };
 
+        function isLocalLlmUi(provider, baseUrl) {
+            if (provider === 'managed') return true;
+            if (provider !== 'openai-compatible') return false;
+            const raw = (baseUrl || llmDefaults['openai-compatible'] || '').trim();
+            if (!raw) return false;
+            try {
+                const host = new URL(raw).hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+                if (!host) return false;
+                if (host === 'localhost' || host === '::1' || host.endsWith('.local')) return true;
+                if (/^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) || /^169\.254\./.test(host)) return true;
+                if (/^172\.(1[6-9]|2\d|3[01])\./.test(host)) return true;
+                if (/^(fc|fd|fe8|fe9|fea|feb)/i.test(host) && host.includes(':')) return true;
+                return !host.includes('.');
+            } catch {
+                return false;
+            }
+        }
+
+        function updateLlmSharedAccessUi() {
+            const row = document.getElementById('llm-shared-access-row');
+            const note = document.getElementById('llm-local-access-note');
+            if (!row || !note) return;
+            const provider = document.getElementById('setting-llm-provider')?.value || '';
+            const baseUrl = document.getElementById('setting-llm-baseurl')?.value.trim() || '';
+            const local = isLocalLlmUi(provider, baseUrl);
+            note.classList.toggle('hidden', !local);
+            row.classList.toggle('hidden', local);
+        }
+
         if (document.getElementById('setting-llm-provider')) {
             document.getElementById('setting-llm-provider').addEventListener('change', (e) => {
                 const provider = e.target.value;
@@ -495,8 +540,13 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
                     '',
                     activeFetchedModels
                 );
+                updateLlmSharedAccessUi();
                 if (window.syncManagedEnhancerProviderUI) window.syncManagedEnhancerProviderUI();
             });
+        }
+        if (document.getElementById('setting-llm-baseurl')) {
+            document.getElementById('setting-llm-baseurl').addEventListener('input', updateLlmSharedAccessUi);
+            document.getElementById('setting-llm-baseurl').addEventListener('change', updateLlmSharedAccessUi);
         }
 
         if (document.getElementById('setting-llm-model')) {
@@ -584,6 +634,7 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
         const tabTeam = document.getElementById('tab-team');
         const teamContainer = document.getElementById('admin-team-container');
         const tabGallery = document.getElementById('tab-gallery');
+        const tabStorage = document.getElementById('tab-storage');
         const settingsContainer = document.getElementById('settings-container');
         const toolsContainer = document.getElementById('tools-container');
         const galleryContainer = document.getElementById('gallery-container');
@@ -618,10 +669,13 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
         const MAPPING_TYPES = ['prompt', 'image', 'image2', 'resolution', 'seed', 'duration', 'outputText'];
 
         function resetTabs() {
-            if (orangeTeamMode && new URLSearchParams(location.search).has('view')) {
+            if (orangeTeamMode) {
                 const url = new URL(location.href);
-                url.searchParams.delete('view');
-                history.replaceState(history.state, '', url);
+                if (url.searchParams.has('view') || url.searchParams.has('user')) {
+                    url.searchParams.delete('view');
+                    url.searchParams.delete('user');
+                    history.replaceState(history.state, '', url);
+                }
             }
             const defaultClass = "admin-tab flex items-center gap-2 text-zinc-400 hover:text-zinc-200 px-4 py-2 rounded-lg text-sm font-medium transition";
             tabGeneral.className = defaultClass;
@@ -629,6 +683,7 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
             tabTeam.className = defaultClass;
             tabAnalytics.className = defaultClass;
             if(tabGallery) tabGallery.className = defaultClass;
+            tabStorage.className = defaultClass;
 
             settingsContainer.classList.add('hidden');
             toolsContainer.classList.add('hidden');
@@ -664,12 +719,17 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
             tab.className = activeClass;
             teamContainer.classList.remove('hidden');
             localStorage.setItem('orange_admin_tab', view);
+            teamContainer.dataset.period = currentPeriod;
             teamContainer.dataset.view = view;
             teamContainer.dispatchEvent(new Event('orange:team-view'));
         }
 
         tabTeam.addEventListener('click', () => {
             if (orangeTeamMode) openTeamView('team', tabTeam);
+        });
+
+        tabStorage.addEventListener('click', () => {
+            if (orangeTeamMode) openTeamView('storage', tabStorage);
         });
 
         tabAnalytics.addEventListener('click', () => {
@@ -925,9 +985,11 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
             for (let i = renderedGroupsCount; i < limit; i++) {
                 const group = galleryGroups[i];
                 let groupHtml = `<div class="space-y-4 animate-in fade-in duration-500">
-                    <h3 class="text-sm font-semibold text-zinc-400 border-b border-zinc-800 pb-2 flex justify-between items-center cursor-pointer hover:text-zinc-200 transition-colors group/header" onclick="toggleGroupSelect(${i}, event)">
-                        <span>${group.label}</span>
-                        <span class="text-[10px] uppercase tracking-widest opacity-0 group-hover/header:opacity-50 transition-opacity font-bold">Click to select all</span>
+                    <h3 class="text-sm font-semibold text-zinc-400 border-b border-zinc-800 pb-2">
+                        <button type="button" class="w-full flex justify-between items-center cursor-pointer hover:text-zinc-200 transition-colors group/header text-left" onclick="toggleGroupSelect(${i}, event)">
+                            <span>${escapeHtml(group.label)}</span>
+                            <span class="text-[10px] uppercase tracking-widest opacity-0 group-hover/header:opacity-70 group-focus-visible/header:opacity-70 transition-opacity font-bold">Click to select all</span>
+                        </button>
                     </h3>
                     <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
                 `;
@@ -935,9 +997,10 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
                 group.items.forEach(item => {
                     let mediaEl = '';
                     const url = `/api/output?prompt_id=${encodeURIComponent(item.prompt_id)}&type=${encodeURIComponent(item.type)}`;
+                    const labelText = item.filename || item.prompt_id || 'Generated output';
                     const filename = document.createElement('span');
                     filename.className = 'text-[10px] font-mono text-zinc-300 truncate';
-                    filename.textContent = item.filename || item.prompt_id;
+                    filename.textContent = labelText;
                     
                     if (item.type === 'video') {
                         mediaEl = `<video src="${url}" class="w-full h-full object-cover rounded-xl" autoplay loop muted playsinline></video>`;
@@ -948,24 +1011,30 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
                             </div>
                         `;
                     } else {
-                        mediaEl = `<img src="${url}" class="w-full h-full object-cover rounded-xl shadow-lg border border-zinc-800/50" loading="lazy">`;
+                        mediaEl = `<img src="${url}" alt="${escapeHtml(labelText)}" class="w-full h-full object-cover rounded-xl shadow-lg border border-zinc-800/50" loading="lazy">`;
                     }
                     
                     const isSelected = selectedPromptIds.has(item.prompt_id);
                     groupHtml += `
                         <div class="aspect-square relative group overflow-hidden rounded-xl bg-zinc-900 border ${isSelected ? 'border-orange-500 bg-orange-500/10' : 'border-zinc-800'} hover:border-orange-500/50 transition-colors cursor-pointer" 
+                             role="button"
+                             tabindex="0"
+                             aria-label="Preview ${escapeHtml(labelText)}"
                              data-prompt-id="${encodeURIComponent(item.prompt_id)}"
-                             onclick="openGalleryModal(${item.globalIndex})">
+                             onclick="openGalleryModal(${item.globalIndex})"
+                             onkeydown="if(event.target===this&&(event.key==='Enter'||event.key===' ')){event.preventDefault();openGalleryModal(${item.globalIndex});}">
                             ${mediaEl}
                             
                             <!-- Checkbox Overlay -->
-                            <div class="absolute top-2 left-2 z-10 opacity-0 group-hover:opacity-100 transition-opacity ${isSelected ? 'opacity-100' : ''}">
+                            <div class="absolute top-2 left-2 z-10 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity ${isSelected ? 'opacity-100' : ''}">
                                 <input type="checkbox" class="gallery-item-checkbox w-5 h-5 rounded border-zinc-700 bg-zinc-900 text-orange-600 focus:ring-orange-500 focus:ring-offset-zinc-900 transition-all cursor-pointer" 
+                                       aria-label="Select ${escapeHtml(labelText)}"
                                        ${isSelected ? 'checked' : ''} 
-                                       onclick="toggleSelect(${item.globalIndex}, event)">
+                                       onclick="toggleSelect(${item.globalIndex}, event)"
+                                       onkeydown="event.stopPropagation()">
                             </div>
 
-                            <div class="absolute inset-0 bg-gradient-to-t from-black/80 via-black/0 to-black/0 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col justify-end p-2 pointer-events-none">
+                            <div class="absolute inset-0 bg-gradient-to-t from-black/80 via-black/0 to-black/0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity flex flex-col justify-end p-2 pointer-events-none">
                                 ${filename.outerHTML}
                             </div>
                         </div>
@@ -1002,23 +1071,42 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
             observer.observe(galleryLoadingSentinel);
         }
 
+        let lastGalleryFocus = null;
+
         window.openGalleryModal = function(index) {
             if (index < 0 || index >= filteredGalleryItems.length) return;
+            const wasHidden = galleryModal.classList.contains('hidden');
+            if (wasHidden) lastGalleryFocus = document.activeElement;
             currentGalleryIndex = index;
             const item = filteredGalleryItems[index];
             const url = `/api/output?prompt_id=${encodeURIComponent(item.prompt_id)}&type=${encodeURIComponent(item.type)}`;
             
-            let mediaEl = '';
+            galleryModalMediaContainer.replaceChildren();
             if (item.type === 'video') {
-                mediaEl = `<video src="${url}" class="max-w-full max-h-full object-contain rounded-lg shadow-lg" autoplay loop muted playsinline controls></video>`;
+                const video = document.createElement('video');
+                video.src = url;
+                video.className = 'max-w-full max-h-full object-contain rounded-lg shadow-lg';
+                video.autoplay = true;
+                video.loop = true;
+                video.muted = true;
+                video.playsInline = true;
+                video.controls = true;
+                galleryModalMediaContainer.appendChild(video);
             } else if (item.type === 'audio') {
-                mediaEl = `<audio src="${url}" controls class="w-full max-w-sm"></audio>`;
+                const audio = document.createElement('audio');
+                audio.src = url;
+                audio.controls = true;
+                audio.className = 'w-full max-w-sm';
+                galleryModalMediaContainer.appendChild(audio);
             } else {
-                mediaEl = `<img src="${url}" class="max-w-full max-h-full object-contain rounded-lg shadow-lg">`;
+                const img = document.createElement('img');
+                img.src = url;
+                img.alt = item.filename || item.prompt_id || 'Generated output';
+                img.className = 'max-w-full max-h-full object-contain rounded-lg shadow-lg';
+                galleryModalMediaContainer.appendChild(img);
             }
-            galleryModalMediaContainer.innerHTML = mediaEl;
             
-            let analyticsHtml = '';
+            galleryModalAnalytics.replaceChildren();
             if (item.analytics) {
                 const a = item.analytics;
                 let localTime = 'Unknown';
@@ -1032,33 +1120,31 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
                     if (srv) backendDisplay = `Server ${srv.priority} (${a.backend_url})`;
                 }
                 
-                analyticsHtml = `
-                    <div class="space-y-1">
-                        <label class="text-[10px] text-zinc-500 uppercase font-bold tracking-wider">Timestamp</label>
-                        <div class="text-zinc-300 font-mono text-xs bg-zinc-950 p-2 rounded border border-zinc-800">${localTime}</div>
-                    </div>
-                    <div class="space-y-1">
-                        <label class="text-[10px] text-zinc-500 uppercase font-bold tracking-wider">Client IP</label>
-                        <div class="text-zinc-300 font-mono text-xs bg-zinc-950 p-2 rounded border border-zinc-800">${a.client_ip || 'N/A'}</div>
-                    </div>
-                    <div class="space-y-1">
-                        <label class="text-[10px] text-zinc-500 uppercase font-bold tracking-wider">Tool ID</label>
-                        <div class="text-orange-400 font-medium text-xs bg-zinc-950 p-2 rounded border border-zinc-800">${a.tool_id || 'N/A'}</div>
-                    </div>
-                    <div class="space-y-1">
-                        <label class="text-[10px] text-zinc-500 uppercase font-bold tracking-wider">Backend Server</label>
-                        <div class="text-zinc-300 font-mono text-xs bg-zinc-950 p-2 rounded border border-zinc-800">${backendDisplay}</div>
-                    </div>
-                    <div class="space-y-1">
-                        <label class="text-[10px] text-zinc-500 uppercase font-bold tracking-wider">Prompt</label>
-                        <div class="text-zinc-300 text-xs bg-zinc-950 p-2 rounded border border-zinc-800 max-h-40 overflow-y-auto whitespace-pre-wrap">${a.prompt || 'None'}</div>
-                    </div>
-                `;
+                const appendAnalyticsField = (labelText, valueText, valueClass, extraClass = '') => {
+                    const wrap = document.createElement('div');
+                    wrap.className = 'space-y-1';
+                    const lbl = document.createElement('div');
+                    lbl.className = 'text-[10px] text-zinc-400 uppercase font-bold tracking-wider';
+                    lbl.textContent = labelText;
+                    const val = document.createElement('div');
+                    val.className = `${valueClass} text-xs bg-zinc-950 p-2 rounded border border-zinc-800 ${extraClass}`.trim();
+                    val.textContent = valueText;
+                    wrap.append(lbl, val);
+                    galleryModalAnalytics.appendChild(wrap);
+                };
+
+                appendAnalyticsField('Timestamp', localTime, 'text-zinc-300 font-mono');
+                appendAnalyticsField('Client IP', a.client_ip || 'N/A', 'text-zinc-300 font-mono');
+                appendAnalyticsField('Tool ID', a.tool_id || 'N/A', 'text-orange-400 font-medium');
+                appendAnalyticsField('Backend Server', backendDisplay, 'text-zinc-300 font-mono');
+                appendAnalyticsField('Prompt', a.prompt || 'None', 'text-zinc-300', 'max-h-40 overflow-y-auto whitespace-pre-wrap');
             } else {
-                analyticsHtml = `<div class="text-zinc-500 text-center py-4 italic">No analytics data found for this generation.</div>`;
+                const empty = document.createElement('div');
+                empty.className = 'text-zinc-400 text-center py-4 italic';
+                empty.textContent = 'No analytics data found for this generation.';
+                galleryModalAnalytics.appendChild(empty);
             }
             
-            galleryModalAnalytics.innerHTML = analyticsHtml;
             galleryModalDownload.href = url;
             galleryModalOpen.href = url;
             
@@ -1067,12 +1153,17 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
             
             galleryModalPrev.style.display = index > 0 ? 'block' : 'none';
             galleryModalNext.style.display = index < filteredGalleryItems.length - 1 ? 'block' : 'none';
+            if (wasHidden && galleryModalClose) galleryModalClose.focus();
         };
 
         window.closeGalleryModal = function() {
             galleryModal.classList.add('hidden');
             document.body.style.overflow = '';
-            galleryModalMediaContainer.innerHTML = '';
+            galleryModalMediaContainer.replaceChildren();
+            if (lastGalleryFocus && typeof lastGalleryFocus.focus === 'function') {
+                lastGalleryFocus.focus();
+            }
+            lastGalleryFocus = null;
         };
 
         if(galleryModalClose) {
@@ -1084,8 +1175,23 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
             document.addEventListener('keydown', (e) => {
                 if (!galleryModal.classList.contains('hidden')) {
                     if (e.key === 'Escape') closeGalleryModal();
-                    if (e.key === 'ArrowLeft') openGalleryModal(currentGalleryIndex - 1);
-                    if (e.key === 'ArrowRight') openGalleryModal(currentGalleryIndex + 1);
+                    else if (e.key === 'ArrowLeft') openGalleryModal(currentGalleryIndex - 1);
+                    else if (e.key === 'ArrowRight') openGalleryModal(currentGalleryIndex + 1);
+                    else if (e.key === 'Tab') {
+                        const focusables = Array.from(
+                            galleryModal.querySelectorAll('a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])')
+                        ).filter(el => el.offsetParent !== null);
+                        if (!focusables.length) return;
+                        const first = focusables[0];
+                        const last = focusables[focusables.length - 1];
+                        if (e.shiftKey && (document.activeElement === first || !galleryModal.contains(document.activeElement))) {
+                            e.preventDefault();
+                            last.focus();
+                        } else if (!e.shiftKey && document.activeElement === last) {
+                            e.preventDefault();
+                            first.focus();
+                        }
+                    }
                 }
             });
         }
@@ -1205,6 +1311,8 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
                     document.getElementById('setting-llm-provider').value = llmUiProvider;
                     document.getElementById('setting-llm-baseurl').value = llmUiProvider === 'openai-compatible' ? (llmUiBaseUrl || llmDefaults['openai-compatible']) : '';
                     document.getElementById('setting-llm-apikey').value = llmUiProvider === 'openai-compatible' ? (llm.apiKey || '') : '';
+                    const allowSharedEl = document.getElementById('setting-llm-allow-shared');
+                    if (allowSharedEl) allowSharedEl.checked = Boolean(llm.allowShared);
                     
                     try {
                         const gpRes = await adminFetch('/api/admin/prompts/global');
@@ -1228,6 +1336,7 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
                     );
 
                     toggleGlobalLlm();
+                    updateLlmSharedAccessUi();
                     if (window.syncManagedEnhancerProviderUI) window.syncManagedEnhancerProviderUI();
 
                     if (appConfig.aspectRatios) {
@@ -1264,7 +1373,8 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
                     // Only show tools that accept image input
                     (appConfig.tools || []).forEach(t => {
                         if ((t.nodeMapping && t.nodeMapping.image) || (t.provider && t.api?.references > 0)) {
-                            modifySelect.innerHTML += `<option value="${t.id}">${t.name} (${t.id})</option>`;
+                            const option = new Option(`${t.name} (${t.id})`, t.id);
+                            modifySelect.appendChild(option);
                         }
                     });
                     if (appConfig.modifyTool) {
@@ -1400,6 +1510,25 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
             }
         }
 
+        window.moveTool = async function(index, delta, event) {
+            if (event) event.stopPropagation();
+            if (!appConfig || !Array.isArray(appConfig.tools)) return;
+            const target = index + delta;
+            if (target < 0 || target >= appConfig.tools.length) return;
+            const selectedToolId = appConfig.tools[editingToolIndex]?.id;
+            const [moved] = appConfig.tools.splice(index, 1);
+            appConfig.tools.splice(target, 0, moved);
+            if (selectedToolId) {
+                editingToolIndex = appConfig.tools.findIndex(t => t.id === selectedToolId);
+            }
+            renderToolsList();
+            const targetBtn = document.querySelector(`#admin-tools-list [data-move-tool="${target}-${delta < 0 ? 'up' : 'down'}"]`);
+            const fallbackRow = document.querySelector(`#admin-tools-list [data-tool-row="${target}"]`);
+            if (targetBtn && !targetBtn.disabled) targetBtn.focus();
+            else if (fallbackRow) fallbackRow.focus();
+            await syncToolsOrder();
+        };
+
         function renderToolsList() {
             const list = document.getElementById('admin-tools-list');
             list.innerHTML = '';
@@ -1416,18 +1545,26 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
                 list.innerHTML += `
                     <div class="p-3 rounded-xl border ${activeClass} transition flex items-center gap-3 group" 
                          draggable="true" 
+                         role="button"
+                         tabindex="0"
+                         data-tool-row="${index}"
                          ondragstart="handleDragStart(event)" 
                          ondragend="handleDragEnd(event)"
                          ondragover="handleDragOver(event)"
                          ondragleave="handleDragLeave(event)"
                          ondrop="handleDrop(event)"
-                         onclick="selectTool(${index})">
+                         onclick="selectTool(${index})"
+                         onkeydown="if(event.target===this&&(event.key==='Enter'||event.key===' ')){event.preventDefault();selectTool(${index});}">
                         <div class="cursor-grab active:cursor-grabbing text-zinc-600 group-hover:text-zinc-400 transition-colors">
                             <i data-lucide="grip-vertical" class="w-4 h-4"></i>
                         </div>
                         <div class="flex flex-col flex-1 cursor-pointer">
-                            <span class="font-medium text-sm">${tool.name}</span>
-                            <span class="text-xs opacity-60 font-mono">${tool.id}</span>
+                            <span class="font-medium text-sm">${escapeHtml(tool.name)}</span>
+                            <span class="text-xs opacity-60 font-mono">${escapeHtml(tool.id)}</span>
+                        </div>
+                        <div class="flex flex-col gap-0.5 shrink-0" onclick="event.stopPropagation()">
+                            <button type="button" data-move-tool="${index}-up" aria-label="Move ${escapeHtml(tool.name)} up" ${index === 0 ? 'disabled' : ''} onclick="moveTool(${index}, -1, event)" class="rounded px-1 text-[10px] leading-none text-zinc-400 hover:text-zinc-100 disabled:opacity-25 disabled:cursor-not-allowed">&#9650;</button>
+                            <button type="button" data-move-tool="${index}-down" aria-label="Move ${escapeHtml(tool.name)} down" ${index === appConfig.tools.length - 1 ? 'disabled' : ''} onclick="moveTool(${index}, 1, event)" class="rounded px-1 text-[10px] leading-none text-zinc-400 hover:text-zinc-100 disabled:opacity-25 disabled:cursor-not-allowed">&#9660;</button>
                         </div>
                         ${teamEnabled === undefined ? '' : `<button type="button" data-team-tool-index="${index}" aria-label="Available in Team Generate" aria-pressed="${teamEnabled}" class="shrink-0 rounded-lg border border-zinc-700 px-2 py-1 text-xs">${teamEnabled ? 'Team on' : 'Team off'}</button>`}
                         <i data-lucide="terminal" class="w-4 h-4 opacity-30"></i>
@@ -1441,30 +1578,33 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
         }
 
         function updateWorkflowDropdown() {
-            const select = document.getElementById('edit-tool-file');
-            select.innerHTML = '<option value="">Select workflow...</option>';
-            availableWorkflowFiles.forEach(file => {
-                select.innerHTML += `<option value="${file}">${file}</option>`;
-            });
+            const datalist = document.getElementById('tool-workflow-files');
+            if (!datalist) return;
+            datalist.replaceChildren(...availableWorkflowFiles.map(file => {
+                const option = document.createElement('option');
+                option.value = file;
+                return option;
+            }));
         }
 
         document.getElementById('edit-tool-file').addEventListener('change', async (e) => {
             const filename = e.target.value;
             if (!filename) { parsedNodes = {}; return; }
             try {
-                const res = await adminFetch(`/api/admin/workflows/${filename}`);
+                const res = await adminFetch(`/api/admin/workflows/${encodeURIComponent(filename)}`);
                 if (res.ok) {
                     const data = await res.json();
                     const datalist = document.getElementById('nodes-list');
-                    datalist.innerHTML = '';
+                    datalist.replaceChildren();
                     parsedNodes = data;
                     Object.keys(data).forEach(nodeId => {
                         const node = data[nodeId];
-                        if (node.class_type && node._meta && node._meta.title) {
-                            datalist.innerHTML += `<option value="${nodeId}">${nodeId} (${node._meta.title} - ${node.class_type})</option>`;
-                        } else {
-                            datalist.innerHTML += `<option value="${nodeId}">${nodeId} (${node.class_type})</option>`;
-                        }
+                        const option = document.createElement('option');
+                        option.value = nodeId;
+                        option.textContent = (node.class_type && node._meta && node._meta.title)
+                            ? `${nodeId} (${node._meta.title} - ${node.class_type})`
+                            : `${nodeId} (${node.class_type})`;
+                        datalist.appendChild(option);
                     });
                 }
             } catch (e) { }
@@ -1649,11 +1789,11 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
                     fieldUI = `
                         <div class="flex-1">
                             <label class="text-[10px] uppercase text-zinc-500 font-bold tracking-wider">Width Field</label>
-                            <input type="text" id="${prefix}map-res-wfield" value="${mapData.wField}" class="w-full bg-zinc-900 border border-zinc-700 rounded-lg p-2 text-sm focus:border-orange-500 outline-none text-zinc-300 font-mono" ${!isEnabled ? 'disabled' : ''}>
+                            <input type="text" id="${prefix}map-res-wfield" value="${escapeHtml(mapData.wField)}" class="w-full bg-zinc-900 border border-zinc-700 rounded-lg p-2 text-sm focus:border-orange-500 outline-none text-zinc-300 font-mono" ${!isEnabled ? 'disabled' : ''}>
                         </div>
                         <div class="flex-1">
                             <label class="text-[10px] uppercase text-zinc-500 font-bold tracking-wider">Height Field</label>
-                            <input type="text" id="${prefix}map-res-hfield" value="${mapData.hField}" class="w-full bg-zinc-900 border border-zinc-700 rounded-lg p-2 text-sm focus:border-orange-500 outline-none text-zinc-300 font-mono" ${!isEnabled ? 'disabled' : ''}>
+                            <input type="text" id="${prefix}map-res-hfield" value="${escapeHtml(mapData.hField)}" class="w-full bg-zinc-900 border border-zinc-700 rounded-lg p-2 text-sm focus:border-orange-500 outline-none text-zinc-300 font-mono" ${!isEnabled ? 'disabled' : ''}>
                         </div>
                     `;
 
@@ -1663,7 +1803,7 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
                     fieldUI = `
                         <div class="flex-1">
                             <label class="text-[10px] uppercase text-zinc-500 font-bold tracking-wider">Field Name</label>
-                            <input type="text" id="${prefix}map-${type}-field" value="${mapData.field || ''}" class="w-full bg-zinc-900 border border-zinc-700 rounded-lg p-2 text-sm focus:border-orange-500 outline-none text-zinc-300 font-mono" placeholder="Input param" ${!isEnabled ? 'disabled' : ''}>
+                            <input type="text" id="${prefix}map-${type}-field" value="${escapeHtml(mapData.field || '')}" class="w-full bg-zinc-900 border border-zinc-700 rounded-lg p-2 text-sm focus:border-orange-500 outline-none text-zinc-300 font-mono" placeholder="Input param" ${!isEnabled ? 'disabled' : ''}>
                         </div>
                     `;
                     extraUI = type === 'seed' ? `<label class="flex items-center gap-2 mt-2 text-xs text-zinc-400"><input type="checkbox" id="${prefix}map-seed-rand" ${mapData.generateRandom ? 'checked' : ''} class="rounded bg-zinc-900 border-zinc-700 text-orange-500 focus:ring-orange-500" ${!isEnabled ? 'disabled' : ''}> Generate Random</label>` : '';
@@ -1684,7 +1824,7 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
                         <div class="flex gap-3">
                             <div class="flex-1">
                                 <label class="text-[10px] uppercase text-zinc-500 font-bold tracking-wider">Node ID</label>
-                                <input type="text" id="${prefix}map-${type}-node" value="${mapData.nodeId || ''}" list="nodes-list"  class="w-full bg-zinc-900 border border-zinc-700 rounded-lg p-2 text-sm focus:border-orange-500 outline-none text-zinc-300 font-mono" placeholder="Node ID" ${!isEnabled ? 'disabled' : ''}>
+                                <input type="text" id="${prefix}map-${type}-node" value="${escapeHtml(mapData.nodeId || '')}" list="nodes-list"  class="w-full bg-zinc-900 border border-zinc-700 rounded-lg p-2 text-sm focus:border-orange-500 outline-none text-zinc-300 font-mono" placeholder="Node ID" ${!isEnabled ? 'disabled' : ''}>
                             </div>
                             ${fieldUI}
                         </div>
@@ -1832,24 +1972,49 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
 
         function renderComfyServers() {
             const container = document.getElementById('comfy-servers-container');
-            container.innerHTML = '';
+            container.replaceChildren();
             
             if (!appConfig.comfyServers) appConfig.comfyServers = [];
             
             appConfig.comfyServers.forEach((server, i) => {
                 const el = document.createElement('div');
                 el.className = "flex items-center gap-2";
-                el.innerHTML = `
-                    <div class="flex-1">
-                        <label class="text-[10px] text-zinc-500 font-bold uppercase block mb-1">URL</label>
-                        <input type="text" class="w-full bg-zinc-950 border border-zinc-800 rounded p-2 text-xs focus:border-orange-500 outline-none text-zinc-300 font-mono" value="${server.url}" onchange="appConfig.comfyServers[${i}].url = this.value">
-                    </div>
-                    <div class="w-20">
-                        <label class="text-[10px] text-zinc-500 font-bold uppercase block mb-1">Priority</label>
-                        <input type="number" class="w-full bg-zinc-950 border border-zinc-800 rounded p-2 text-xs focus:border-orange-500 outline-none text-zinc-300 font-mono text-center" value="${server.priority || 1}" onchange="appConfig.comfyServers[${i}].priority = parseInt(this.value) || 1">
-                    </div>
-                    <button class="mt-4 text-zinc-500 hover:text-red-400 p-2 rounded hover:bg-red-950/30 transition" onclick="appConfig.comfyServers.splice(${i}, 1); renderComfyServers();"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
-                `;
+
+                const urlWrap = document.createElement('div');
+                urlWrap.className = "flex-1";
+                const urlLabel = document.createElement('label');
+                urlLabel.className = "text-[10px] text-zinc-500 font-bold uppercase block mb-1";
+                urlLabel.textContent = "URL";
+                const urlInput = document.createElement('input');
+                urlInput.type = "text";
+                urlInput.className = "w-full bg-zinc-950 border border-zinc-800 rounded p-2 text-xs focus:border-orange-500 outline-none text-zinc-300 font-mono";
+                urlInput.value = server.url || '';
+                urlInput.addEventListener('change', () => { appConfig.comfyServers[i].url = urlInput.value; });
+                urlWrap.append(urlLabel, urlInput);
+
+                const priWrap = document.createElement('div');
+                priWrap.className = "w-20";
+                const priLabel = document.createElement('label');
+                priLabel.className = "text-[10px] text-zinc-500 font-bold uppercase block mb-1";
+                priLabel.textContent = "Priority";
+                const priInput = document.createElement('input');
+                priInput.type = "number";
+                priInput.className = "w-full bg-zinc-950 border border-zinc-800 rounded p-2 text-xs focus:border-orange-500 outline-none text-zinc-300 font-mono text-center";
+                priInput.value = String(server.priority || 1);
+                priInput.addEventListener('change', () => { appConfig.comfyServers[i].priority = parseInt(priInput.value, 10) || 1; });
+                priWrap.append(priLabel, priInput);
+
+                const removeBtn = document.createElement('button');
+                removeBtn.type = "button";
+                removeBtn.setAttribute('aria-label', `Remove ComfyUI server ${i + 1}`);
+                removeBtn.className = "mt-4 text-zinc-500 hover:text-red-400 p-2 rounded hover:bg-red-950/30 transition";
+                removeBtn.innerHTML = '<i data-lucide="trash-2" class="w-4 h-4"></i>';
+                removeBtn.addEventListener('click', () => {
+                    appConfig.comfyServers.splice(i, 1);
+                    renderComfyServers();
+                });
+
+                el.append(urlWrap, priWrap, removeBtn);
                 container.appendChild(el);
             });
             lucide.createIcons();
@@ -1864,14 +2029,23 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
             renderComfyServers();
         });
 
+        function ensureSystemFieldVisible(field) {
+            if (!field || field.checkValidity()) return true;
+            const systemPanel = document.getElementById('settings-panel-system');
+            if (systemPanel && systemPanel.hidden) {
+                document.getElementById('settings-tab-system')?.click();
+            }
+            return field.reportValidity();
+        }
+
         document.getElementById('save-settings-btn').addEventListener('click', async () => {
             if (!appConfig) return;
-            if (listenerSettings && !listenerPort.reportValidity()) return;
+            if (listenerSettings && !ensureSystemFieldVisible(listenerPort)) return;
             const createOwner = needsTeamOwner();
-            if (createOwner && (!teamOwnerHandle.reportValidity() || !teamOwnerPassword.reportValidity() || !teamOwnerConfirm.reportValidity())) return;
+            if (createOwner && (!ensureSystemFieldVisible(teamOwnerHandle) || !ensureSystemFieldVisible(teamOwnerPassword) || !ensureSystemFieldVisible(teamOwnerConfirm))) return;
             if (createOwner && teamOwnerPassword.value !== teamOwnerConfirm.value) {
                 teamOwnerConfirm.setCustomValidity('The passwords do not match.');
-                teamOwnerConfirm.reportValidity();
+                ensureSystemFieldVisible(teamOwnerConfirm);
                 return;
             }
 
@@ -1893,7 +2067,8 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
                 provider: providerVal,
                 model: modelVal,
                 baseUrl: providerVal !== 'openai-compatible' ? '' : document.getElementById('setting-llm-baseurl').value.trim(),
-                apiKey: providerVal !== 'openai-compatible' ? '' : document.getElementById('setting-llm-apikey').value.trim()
+                apiKey: providerVal !== 'openai-compatible' ? '' : document.getElementById('setting-llm-apikey').value.trim(),
+                allowShared: Boolean(document.getElementById('setting-llm-allow-shared')?.checked)
             };
 
             appConfig.aspectRatios = {};
@@ -2001,10 +2176,15 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
             }
         }
 
+        let savingToolConfig = false;
         async function saveConfigToBackend() {
+            if (savingToolConfig) return;
+            const saveBtn = document.getElementById('save-tool-btn');
+            const originalText = saveBtn.innerHTML;
+            savingToolConfig = true;
+            saveBtn.disabled = true;
+            saveBtn.innerHTML = '<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i> Saving...';
             try {
-                const originalText = document.getElementById('save-tool-btn').innerHTML;
-                document.getElementById('save-tool-btn').innerHTML = '<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i> Saving...';
                 const res = await adminFetch('/api/admin/config', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
@@ -2019,10 +2199,13 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
                 } else {
                     alert('Error saving config.');
                 }
-                document.getElementById('save-tool-btn').innerHTML = originalText;
-                lucide.createIcons();
             } catch (e) {
                 alert('Save failed.');
+            } finally {
+                savingToolConfig = false;
+                saveBtn.disabled = false;
+                saveBtn.innerHTML = originalText;
+                lucide.createIcons();
             }
         }
 
@@ -2188,11 +2371,19 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
 
         const listenerMode = document.getElementById('listener-mode');
         const listenerPort = document.getElementById('listener-port');
+        const listenerModeHelp = document.getElementById('listener-mode-help');
+        const listenerLanHttpRow = document.getElementById('listener-lan-http-row');
         const listenerLanHttp = document.getElementById('listener-lan-http');
+        const listenerLanHttpLabel = document.getElementById('listener-lan-http-label');
+        const listenerLanHttpHelp = document.getElementById('listener-lan-http-help');
         const teamOwnerSetup = document.getElementById('team-owner-setup');
         const teamOwnerHandle = document.getElementById('team-owner-handle');
         const teamOwnerPassword = document.getElementById('team-owner-password');
         const teamOwnerConfirm = document.getElementById('team-owner-confirm');
+        const teamEnterpriseStatus = document.getElementById('team-enterprise-status');
+        const teamEnterpriseBadge = document.getElementById('team-enterprise-badge');
+        const teamEnterpriseDetails = document.getElementById('team-enterprise-details');
+        const teamEnterpriseIssues = document.getElementById('team-enterprise-issues');
         const saveSettingsButton = document.getElementById('save-settings-btn');
         const listenerStatus = document.getElementById('listener-status');
         const restartButton = document.getElementById('restart-server-btn');
@@ -2216,6 +2407,7 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
             listenerPort.disabled = false;
             updateLanHttpInput();
             updateTeamOwnerSetup();
+            renderEnterpriseStatus();
             restartButton.disabled = !managed || settings.needs_launcher_relaunch;
             const current = `Running in ${modeLabels[active.mode]} mode on port ${active.port}.${active.allow_lan_http ? ' LAN HTTP is enabled.' : ''}`;
             const changed = active.mode !== pending.mode || active.port !== pending.port || active.allow_lan_http !== pending.allow_lan_http;
@@ -2249,8 +2441,76 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
         }
 
         function updateLanHttpInput() {
-            listenerLanHttp.disabled = listenerMode.value === 'local' || !listenerSupportsLanHttp();
-            if (listenerMode.value === 'local') listenerLanHttp.checked = false;
+            const mode = listenerMode.value;
+            const modeHelp = {
+                local: 'Only this computer can open Orange (binds to 127.0.0.1).',
+                'open-lan': 'Anyone on your private network can use Generate over HTTP without signing in. Admin stays host-only unless allowed below or served over HTTPS.',
+                team: 'Requires signed-in accounts with roles, tool policies, and budgets. Binds to 127.0.0.1 by default for an HTTPS reverse proxy.',
+            };
+            listenerModeHelp.textContent = modeHelp[mode] || '';
+            const showLanHttp = mode === 'open-lan' || mode === 'team';
+            listenerLanHttpRow.classList.toggle('hidden', !showLanHttp);
+            listenerLanHttp.disabled = !showLanHttp || !listenerSupportsLanHttp();
+            if (mode === 'local') {
+                listenerLanHttp.checked = false;
+                return;
+            }
+            if (mode === 'open-lan') {
+                listenerLanHttpLabel.textContent = 'Allow remote Admin over LAN HTTP';
+                listenerLanHttpHelp.textContent = 'Generate is already shared on your private LAN. Turn this on only to open Admin from other LAN devices without HTTPS (sends the Admin Key unencrypted).';
+            } else {
+                listenerLanHttpLabel.textContent = 'Allow direct LAN HTTP (without HTTPS proxy)';
+                listenerLanHttpHelp.textContent = 'Binds Orange to your private LAN so teammates can sign in over plain HTTP. Passwords and session cookies travel unencrypted; organization sign-in (OIDC) still requires HTTPS.';
+            }
+        }
+
+        function renderEnterpriseStatus() {
+            const enterprise = listenerSettings?.enterprise;
+            const visible = listenerMode.value === 'team' && Boolean(enterprise);
+            teamEnterpriseStatus.classList.toggle('hidden', !visible);
+            if (!visible) return;
+            const issues = Array.isArray(enterprise.issues) ? enterprise.issues : [];
+            let badgeText = 'Not configured';
+            let badgeStyle = 'border-zinc-700 bg-zinc-900 text-zinc-300';
+            if (issues.length) {
+                badgeText = 'Needs attention';
+                badgeStyle = 'border-amber-700/60 bg-amber-950/50 text-amber-300';
+            } else if (enterprise.oidc_active) {
+                badgeText = 'OIDC active';
+                badgeStyle = 'border-emerald-700/60 bg-emerald-950/50 text-emerald-300';
+            } else if (enterprise.oidc_configured) {
+                badgeText = 'OIDC configured (open via HTTPS)';
+                badgeStyle = 'border-sky-700/60 bg-sky-950/50 text-sky-300';
+            }
+            teamEnterpriseBadge.className = `rounded-full border px-2.5 py-0.5 text-xs font-medium ${badgeStyle}`;
+            teamEnterpriseBadge.textContent = badgeText;
+
+            const rows = [
+                ['HTTPS origin', enterprise.https_origin || 'Not set'],
+                ['Trusted proxies', enterprise.proxy_ips_configured ? 'Configured' : 'Not set'],
+                ['OIDC issuer', enterprise.oidc_issuer || 'Not set'],
+                ['OIDC client ID', enterprise.oidc_client_id || 'Not set'],
+                ['OIDC client secret', enterprise.oidc_client_secret_set ? 'Configured' : 'Not set'],
+                ['Callback URI', enterprise.oidc_redirect_uri || '/api/team/oidc/callback'],
+            ];
+            if (enterprise.oidc_configured || enterprise.oidc_token_auth_method !== 'auto') {
+                rows.push(['Token auth', enterprise.oidc_token_auth_method]);
+            }
+            teamEnterpriseDetails.replaceChildren(...rows.flatMap(([term, value]) => {
+                const dt = document.createElement('dt');
+                dt.className = 'text-zinc-400';
+                dt.textContent = term;
+                const dd = document.createElement('dd');
+                dd.className = 'font-mono text-zinc-200 break-all';
+                dd.textContent = value;
+                return [dt, dd];
+            }));
+            teamEnterpriseIssues.classList.toggle('hidden', !issues.length);
+            teamEnterpriseIssues.replaceChildren(...issues.map(issue => {
+                const item = document.createElement('li');
+                item.textContent = issue;
+                return item;
+            }));
         }
 
         function needsTeamOwner() {
@@ -2270,6 +2530,7 @@ const orangeTeamMode = document.documentElement.dataset.orangeMode === 'team';
         listenerMode.addEventListener('change', () => {
             updateLanHttpInput();
             updateTeamOwnerSetup();
+            renderEnterpriseStatus();
         });
         for (const input of [teamOwnerPassword, teamOwnerConfirm]) {
             input.addEventListener('input', () => teamOwnerConfirm.setCustomValidity(''));

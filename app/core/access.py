@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
@@ -10,6 +11,7 @@ from contextlib import closing, contextmanager
 from functools import lru_cache
 from ipaddress import ip_address, ip_network
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request, Response
 
@@ -20,6 +22,7 @@ GUEST_COOKIE = "orange_guest"
 GALLERY_COOKIE = "orange_gallery"
 GALLERY_MAX_AGE = 3600
 JOB_ACCESS_PATH = Path(PROJECT_ROOT) / "runtime" / "job-access.db"
+TEMPORARY_RESULT_SECONDS = 86400
 _GALLERY_KEY = secrets.token_bytes(32)
 _GUEST_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 _LAN_NETWORKS = tuple(ip_network(network) for network in (
@@ -89,8 +92,42 @@ def tool_allowed(tool, request=None):
     return tool.get("provider", "comfyui") == "comfyui"
 
 
-def enhancement_allowed():
-    return not is_open_lan() or os.environ.get("ORANGE_LAN_PROMPT_ENHANCEMENT") == "1"
+def is_local_llm(llm_config=None):
+    settings = llm_config if isinstance(llm_config, dict) else {}
+    provider = str(settings.get("provider") or "").strip().lower()
+    if provider == "managed":
+        return True
+    if provider not in {"openai-compatible", "ollama", "openai"}:
+        return False
+    base_url = str(settings.get("baseUrl") or settings.get("base_url") or "").strip()
+    if provider == "ollama" and not base_url:
+        return True
+    if not base_url:
+        return False
+    try:
+        hostname = _normalize_hostname(urlsplit(base_url).hostname or "")
+    except ValueError:
+        return False
+    if not hostname:
+        return False
+    return (hostname == "localhost" or hostname.endswith(".local")
+            or _lan_address(_address(hostname)) or hostname in _machine_hostnames())
+
+
+def enhancement_allowed(llm_config=None):
+    mode = access_mode()
+    if mode == "local":
+        return True
+    if llm_config is None:
+        raw = load_config().get("llm")
+        llm_config = raw if isinstance(raw, dict) else {}
+    elif not isinstance(llm_config, dict):
+        llm_config = {}
+    if is_local_llm(llm_config):
+        return True
+    if llm_config.get("allowShared") is True:
+        return True
+    return mode == "open-lan" and os.environ.get("ORANGE_LAN_PROMPT_ENHANCEMENT") == "1"
 
 
 def _address(host):
@@ -223,15 +260,19 @@ def _has_gallery_access(request):
 
 @contextmanager
 def job_db():
-    with closing(sqlite3.connect(JOB_ACCESS_PATH, timeout=5.0)) as connection, connection:
+    with closing(sqlite3.connect(JOB_ACCESS_PATH, timeout=5.0, uri=True)) as connection, connection:
         connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA busy_timeout = 5000")
         connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA secure_delete = ON")
         yield connection
 
 
 def init_job_access():
     JOB_ACCESS_PATH.parent.mkdir(parents=True, exist_ok=True)
     with job_db() as connection:
+        connection.execute("PRAGMA journal_mode = WAL")
+        connection.execute("PRAGMA synchronous = NORMAL")
         connection.execute("BEGIN IMMEDIATE")
         connection.execute("""CREATE TABLE IF NOT EXISTS generation_access (
             id TEXT PRIMARY KEY, guest_digest TEXT NOT NULL, tool_id TEXT NOT NULL,
@@ -239,12 +280,20 @@ def init_job_access():
         )""")
         existing = {row["name"] for row in connection.execute("PRAGMA table_info(generation_access)")}
         for name, definition in (
-            ("owner_id", "TEXT"), ("created", "INTEGER"), ("output_type", "TEXT"), ("status", "TEXT"),
+            ("owner_id", "TEXT"), ("created", "INTEGER"), ("output_type", "TEXT"), ("status", "TEXT"), ("settings", "TEXT"),
+            ("output_manifest", "TEXT"), ("purge_at", "INTEGER"), ("archive_manifest", "TEXT"),
+            ("archive_retry_at", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if name not in existing:
                 connection.execute(f"ALTER TABLE generation_access ADD COLUMN {name} {definition}")
         connection.execute("CREATE INDEX IF NOT EXISTS idx_generation_owner ON generation_access(owner_id, created)")
         connection.execute("CREATE INDEX IF NOT EXISTS idx_generation_prompt ON generation_access(prompt_id)")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_generation_purge ON generation_access(purge_at) WHERE purge_at IS NOT NULL")
+        connection.execute("""CREATE INDEX IF NOT EXISTS idx_generation_archive ON generation_access(archive_retry_at)
+            WHERE provider='comfyui' AND purge_at IS NULL AND archive_manifest IS NULL""")
+        connection.execute("""CREATE TABLE IF NOT EXISTS comfy_archive_policies (
+            backend_url TEXT PRIMARY KEY, save INTEGER NOT NULL CHECK(save IN (0, 1))
+        )""")
 
 
 def reserve_generation(job_id, token, tool_id, provider, *, client_id=None):
@@ -256,12 +305,33 @@ def reserve_generation(job_id, token, tool_id, provider, *, client_id=None):
         )
 
 
-def insert_owned_generation(connection, job_id, user_id, tool_id, provider, output_type, *, client_id=None):
+def insert_owned_generation(connection, job_id, user_id, tool_id, provider, output_type, *, client_id=None, settings=None):
+    row = connection.execute("SELECT role, save_history FROM team_users WHERE id=?", (user_id,)).fetchone()
+    keep = True if row["role"] != "owner" else bool(row["save_history"])
+    now = int(time.time())
     connection.execute("""INSERT INTO generation_access
-        (id, guest_digest, owner_id, tool_id, provider, output_type, client_id, created, status)
-        VALUES (?, '', ?, ?, ?, ?, ?, ?, 'queued')""",
-        (job_id, user_id, tool_id, provider, output_type, client_id, int(time.time())),
+        (id, guest_digest, owner_id, tool_id, provider, output_type, client_id, created, status, settings, purge_at)
+        VALUES (?, '', ?, ?, ?, ?, ?, ?, 'queued', ?, ?)""",
+        (job_id, user_id, tool_id, provider, output_type, client_id, now,
+         json.dumps(settings) if keep and settings is not None else None, None if keep else now + TEMPORARY_RESULT_SECONDS),
     )
+
+
+@contextmanager
+def history_write(job_id, owner_id, *, require_job=False):
+    """Serialize activity log creation with a user's history purge."""
+    if not owner_id:
+        yield True
+        return
+    if not job_id:
+        yield False
+        return
+    with job_db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        row = connection.execute("SELECT purge_at FROM generation_access WHERE id=? AND owner_id=?", (job_id, owner_id)).fetchone()
+        if require_job and (row is None or row["purge_at"] == 0):
+            raise HTTPException(409, "This generation was cleared from Orange.")
+        yield row is not None and row["purge_at"] is None
 
 
 def attach_comfy_generation(job_id, prompt_id, backend_url):
@@ -279,14 +349,22 @@ def fail_unconfirmed_generation(job_id, status):
         connection.execute("UPDATE generation_access SET status=? WHERE id=? AND prompt_id IS NULL", (status, job_id))
 
 
-def update_owned_comfy_status(prompt_id, backend_url, status):
+def update_owned_comfy_status(prompt_id, backend_url, status, *, output_manifest=None):
     if not is_team():
         return
     with job_db() as connection:
-        connection.execute("""UPDATE generation_access SET status=?
-            WHERE prompt_id=? AND backend_url=? AND owner_id IS NOT NULL
+        connection.execute("""UPDATE generation_access SET status=?, output_manifest=CASE WHEN purge_at IS NULL THEN COALESCE(output_manifest, ?) END
+            WHERE prompt_id=? AND backend_url=? AND provider='comfyui' AND owner_id IS NOT NULL
             AND (status IN ('queued', 'running', 'monitor_timeout') OR ? = 'completed')""",
-            (status, prompt_id, backend_url, status),
+            (status, json.dumps(output_manifest) if output_manifest else None, prompt_id, backend_url, status),
+        )
+
+
+def save_owned_comfy_outputs(job_id, output_manifest):
+    with job_db() as connection:
+        connection.execute("""UPDATE generation_access SET output_manifest=?
+            WHERE id=? AND owner_id IS NOT NULL AND provider='comfyui' AND status='completed' AND output_manifest IS NULL AND purge_at IS NULL""",
+            (json.dumps(output_manifest), job_id),
         )
 
 
@@ -295,7 +373,8 @@ def authorize_generation(request, job_id, *, gallery=False):
         user = getattr(request.state, "team_user", None) if request else None
         if user:
             with job_db() as connection:
-                row = connection.execute("SELECT * FROM generation_access WHERE id=? AND owner_id=?", (job_id, user["id"])).fetchone()
+                row = connection.execute("""SELECT * FROM generation_access WHERE id=? AND owner_id=?
+                    AND (purge_at IS NULL OR purge_at>?)""", (job_id, user["id"], int(time.time()))).fetchone()
             if row is not None and (row["provider"] != "comfyui" or row["prompt_id"]):
                 return row
         raise HTTPException(404, "Generation was not found.")

@@ -1,11 +1,15 @@
+from io import BytesIO
+import json
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, RedirectResponse
+from PIL import Image, ImageOps
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from app.api.outputs import describe_outputs, read_media
-from app.core import access, budgets, team, team_directory, team_tools
+from app.core import access, analytics, budgets, comfy_archive, database, history_privacy, oidc, team, team_directory, team_tools
 from app.core.config import get_tool_settings, load_config
 from app.core.rate_limit import SlidingWindowRateLimiter
 
@@ -19,6 +23,10 @@ class SignIn(BaseModel):
     password: str = Field(max_length=256)
 
 
+class PasswordConfirmation(BaseModel):
+    password: str = Field(max_length=256)
+
+
 class NewUser(SignIn):
     role: Role = "member"
 
@@ -27,12 +35,16 @@ class Invitation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expires: int = Field(strict=True, gt=0, le=253402300799)
     role: Role = "member"
+    oidc_only: bool = Field(default=False, strict=True)
 
 
-class AcceptInvitation(BaseModel):
+class InvitationRecipient(BaseModel):
     token: str = Field(max_length=100)
-    password: str = Field(max_length=256)
     handle: str | None = Field(default=None, max_length=64)
+
+
+class AcceptInvitation(InvitationRecipient):
+    password: str = Field(max_length=256)
 
 
 class UserChange(BaseModel):
@@ -47,6 +59,11 @@ class Amount(BaseModel):
 
 class Availability(BaseModel):
     enabled: bool
+
+
+class BackendStorage(BaseModel):
+    url: str = Field(min_length=1, max_length=2048)
+    save: bool
 
 
 class GroupSettings(BaseModel):
@@ -94,7 +111,8 @@ def _set_session(request, response, token):
     team.logout(team.session_token(request))
     response.set_cookie(team.session_cookie(request), token, max_age=team.SESSION_MAX_AGE, httponly=True,
                         secure=request.url.scheme == "https", samesite="strict")
-    return {"status": "ok"}
+    user = team.current_user(token, touch=False)
+    return {"status": "ok", "role": user["role"] if user else None}
 
 
 def _micros(amount):
@@ -129,6 +147,112 @@ def login(payload: SignIn, request: Request, response: Response):
     return _set_session(request, response, team.login(payload.handle, payload.password))
 
 
+def _oidc_config(request):
+    _require_team()
+    config = oidc.config_for(request)
+    if not config:
+        raise HTTPException(404, "Organization sign-in is unavailable at this address.")
+    return config
+
+
+def _oidc_cookie(response, browser):
+    response.set_cookie(oidc.BROWSER_COOKIE, browser, max_age=oidc.FLOW_SECONDS, httponly=True,
+                        secure=True, samesite="lax")
+    response.headers["Referrer-Policy"] = "no-referrer"
+
+
+@router.get("/oidc/status")
+def oidc_status(request: Request):
+    _require_team()
+    config = oidc.config_for(request)
+    user = getattr(request.state, "team_user", None)
+    status = {"enabled": bool(config), "linked": bool(config and user and oidc.linked(config.issuer, user["id"]))}
+    if config and user:
+        with access.job_db() as connection:
+            status["password_available"] = team.has_password(connection, user["id"])
+    return status
+
+
+@router.get("/oidc/start")
+async def oidc_login(request: Request):
+    config = _oidc_config(request)
+    _limit_auth(request)
+    try:
+        url, browser = await oidc.start(config)
+    except HTTPException:
+        return RedirectResponse("/team?oidc=unavailable", status_code=303, headers={"Referrer-Policy": "no-referrer"})
+    response = RedirectResponse(url, status_code=303)
+    _oidc_cookie(response, browser)
+    return response
+
+
+@router.post("/oidc/invite")
+async def oidc_invite(payload: InvitationRecipient, request: Request, response: Response):
+    config = _oidc_config(request)
+    _limit_auth(request)
+    invitation = await run_in_threadpool(team.prepare_invitation, payload.token, payload.handle, via_oidc=True)
+    url, browser = await oidc.start(config, invitation=invitation)
+    _oidc_cookie(response, browser)
+    return {"authorization_url": url}
+
+
+@router.post("/oidc/link")
+async def oidc_link(payload: PasswordConfirmation, request: Request, response: Response):
+    config = _oidc_config(request)
+    user = team.request_user(request)
+    _limit_auth(request)
+    await run_in_threadpool(team.confirm_password, user["id"], payload.password)
+    url, browser = await oidc.start(config, user_id=user["id"], session_token=team.session_token(request))
+    _oidc_cookie(response, browser)
+    return {"authorization_url": url}
+
+
+@router.post("/oidc/unlink")
+def oidc_unlink(payload: PasswordConfirmation, request: Request, response: Response):
+    config = _oidc_config(request)
+    user = team.request_user(request)
+    _limit_auth(request)
+    team.confirm_password(user["id"], payload.password)
+    token = oidc.unlink(config.issuer, user["id"], team.session_token(request))
+    _set_session(request, response, token)
+    return {"linked": False}
+
+
+@router.get("/oidc/callback")
+async def oidc_callback(request: Request):
+    config = _oidc_config(request)
+    query = request.query_params
+    flow = await run_in_threadpool(oidc.take_flow, config, query.get("state"), request.cookies.get(oidc.BROWSER_COOKIE))
+    token = None
+    result = "failed"
+    if flow:
+        inviting = bool(flow["invite_digest"])
+        linking = bool(flow["user_id"])
+        if inviting:
+            result = "invite-failed"
+        elif linking:
+            result = "link-failed"
+        code = query.get("code", "")
+        if "error" not in query and 0 < len(code) <= 4096 and query.get("iss", config.issuer) == config.issuer:
+            try:
+                subject = await oidc.exchange(config, flow, code)
+                token = await run_in_threadpool(oidc.complete, config.issuer, subject, flow)
+                result = "signed-in" if token else "linked"
+            except oidc.IdentityInUse:
+                result = "invite-linked"
+            except HTTPException as exc:
+                if not inviting and not linking and exc.status_code == 403:
+                    result = "link-required"
+                elif not inviting and not linking and exc.status_code == 502:
+                    result = "unavailable"
+    response = RedirectResponse(f"/team?oidc={result}", status_code=303, headers={"Referrer-Policy": "no-referrer"})
+    if flow:
+        response.delete_cookie(oidc.BROWSER_COOKIE, secure=True, httponly=True, samesite="lax")
+    if token:
+        await run_in_threadpool(_set_session, request, response, token)
+    return response
+
+
 @router.post("/logout")
 def logout(request: Request, response: Response):
     _require_team()
@@ -148,7 +272,9 @@ def accept_invitation(payload: AcceptInvitation, request: Request, response: Res
 def invite(payload: Invitation, request: Request):
     _require_team()
     user = team.request_user(request, "owner", "operator")
-    return team.invite(user["id"], payload.role, payload.expires)
+    if payload.oidc_only:
+        _oidc_config(request)
+    return team.invite(user["id"], payload.role, payload.expires, oidc_only=payload.oidc_only)
 
 
 @router.post("/users", status_code=201)
@@ -205,6 +331,7 @@ def user_details(user_id: str, request: Request):
             tool["override"] = "inherit" if grant is None else "allow" if grant else "deny"
         return {"user": dict(user), "month": month, "usage": usage, "configured_limit_micros": limit, "jobs": jobs,
                 "teams": team_tools.user_groups(connection, user_id), "tools": catalog, "can_edit_tools": owner,
+                "generation_deletion": {"enabled": team.generation_deletion_allowed(connection, user_id), "can_manage": can_manage},
                 "permissions": {"budget": can_manage, "role": owner and not protected, "enable": owner and not protected,
                                 "reset": can_manage and bool(user["enabled"]) and not protected,
                                 "remove": can_manage and not protected}}
@@ -219,11 +346,20 @@ def set_user_tools(user_id: str, payload: UserToolSettings, request: Request):
     return {"status": "ok"}
 
 
+@router.put("/users/{user_id}/generation-deletion")
+def update_generation_deletion(user_id: str, payload: Availability, request: Request):
+    _require_team()
+    actor = team.request_user(request, "owner", "operator")
+    team.set_generation_deletion(actor["id"], user_id, payload.enabled)
+    return {"enabled": payload.enabled}
+
+
 @router.patch("/users/{user_id}")
 def change_user(user_id: str, payload: UserChange, request: Request):
     _require_team()
     user = team.request_user(request, "owner", "operator")
-    invite = team.change_user(user["id"], user_id, role=payload.role, enabled=payload.enabled, reset=payload.reset)
+    invite = team.change_user(user["id"], user_id, role=payload.role, enabled=payload.enabled, reset=payload.reset,
+                              oidc_available=bool(oidc.config_for(request)))
     return {"invitation": invite}
 
 
@@ -236,11 +372,127 @@ def remove_user(user_id: str, request: Request):
 
 
 @router.get("/generations")
-def generations(request: Request):
+def generations(request: Request, page: int | None = Query(None, ge=1), page_size: int = Query(24, ge=1, le=100),
+                tool: str = Query("", max_length=120), output_type: Literal["", "image", "video", "audio", "text"] = "",
+                status: Literal["", "completed", "active", "failed"] = "", period: Literal["", "week", "month"] = "",
+                order: Literal["newest", "oldest"] = "newest"):
     _require_team()
     user = team.request_user(request)
     with access.job_db() as connection:
-        return {"jobs": team.history(connection, user["id"])}
+        if page is None:
+            return {"jobs": team.history(connection, user["id"])}
+        connection.execute("BEGIN")
+        result = team.history_page(connection, user["id"], page=page, page_size=page_size, tool=tool,
+                                   output_type=output_type, status=status, period=period, order=order)
+    return _name_history_tools(result)
+
+
+@router.get("/gallery/generations")
+def gallery_generations(request: Request, page: int = Query(1, ge=1), page_size: int = Query(24, ge=1, le=100),
+                        person: str = Query("", max_length=64), tool: str = Query("", max_length=120),
+                        output_type: Literal["", "image", "video", "audio", "text"] = "",
+                        status: Literal["", "completed", "active", "failed"] = "",
+                        period: Literal["", "week", "month"] = "", order: Literal["newest", "oldest"] = "newest"):
+    _require_team()
+    user = team.request_user(request, "owner", "operator")
+    with access.job_db() as connection:
+        connection.execute("BEGIN")
+        result = team.history_page(connection, user["id"], page=page, page_size=page_size, tool=tool,
+                                   output_type=output_type, status=status, period=period, order=order,
+                                   gallery=True, person=person)
+    return _name_history_tools(result)
+
+
+def _name_history_tools(result):
+    names = {entry["id"]: entry.get("name") or entry["id"] for entry in load_config().get("tools", [])}
+    result["tools"] = [{"id": tool_id, "name": names.get(tool_id, tool_id)} for tool_id in result["tools"]]
+    return result
+
+
+@router.get("/generations/{job_id}/settings")
+def generation_settings(job_id: str, request: Request, response: Response):
+    _require_team()
+    user = team.request_user(request)
+    record = access.authorize_generation(request, job_id)
+    response.headers["Cache-Control"] = "no-store"
+    if record["purge_at"] is not None:
+        return {"legacy": True}
+    if record["settings"]:
+        return json.loads(record["settings"])
+    if record["provider"] == "comfyui":
+        usage = database.get_generation_record(record["prompt_id"])
+        if usage and usage["user_id"] == user["id"]:
+            return {"prompt": usage["prompt"], "legacy": True}
+    return {"legacy": True}
+
+
+@router.delete("/generations/{job_id}")
+def delete_own_generation(job_id: str, request: Request):
+    _require_team()
+    return history_privacy.delete_generation(team.request_user(request)["id"], job_id)
+
+
+@router.get("/history/preferences")
+def own_history_preferences(request: Request):
+    _require_team()
+    return history_privacy.preferences(team.request_user(request, "owner")["id"])
+
+
+@router.get("/storage")
+def storage(request: Request):
+    _require_team()
+    team.request_user(request, "owner")
+    return comfy_archive.storage_report()
+
+
+@router.put("/storage/backend")
+def save_backend_storage(payload: BackendStorage, request: Request):
+    _require_team()
+    team.request_user(request, "owner")
+    if not comfy_archive.set_backend_policy(payload.url, payload.save):
+        raise HTTPException(404, "This ComfyUI backend is no longer configured.")
+    return {"saved": payload.save}
+
+
+@router.put("/history/preferences")
+def update_history_preferences(payload: Availability, request: Request):
+    _require_team()
+    return history_privacy.preferences(team.request_user(request, "owner")["id"], payload.enabled)
+
+
+@router.delete("/history")
+def clear_own_history(request: Request):
+    _require_team()
+    return history_privacy.clear(team.request_user(request)["id"])
+
+
+def _image_thumbnail(source):
+    try:
+        with Image.open(source) as image:
+            if image.width * image.height > 40_000_000:
+                raise ValueError("Image exceeds the thumbnail size limit.")
+            image.thumbnail((256, 256))
+            thumbnail = ImageOps.exif_transpose(image).convert("RGBA")
+            buffer = BytesIO()
+            thumbnail.save(buffer, "WEBP", quality=78)
+    except (OSError, ValueError, Image.DecompressionBombError):
+        raise HTTPException(404, "Thumbnail is unavailable.") from None
+    return Response(buffer.getvalue(), media_type="image/webp", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/generations/{job_id}/thumbnail")
+async def generation_thumbnail(job_id: str, request: Request):
+    _require_team()
+    record = await run_in_threadpool(access.authorize_generation, request, job_id)
+    return await _generation_thumbnail(job_id, record)
+
+
+async def _generation_thumbnail(job_id, record):
+    if record["status"] != "completed" or record["output_type"] != "image":
+        raise HTTPException(404, "Thumbnail is unavailable.")
+    response = await read_media(job_id, "image", 0, record)
+    source = response.path if isinstance(response, FileResponse) else BytesIO(response.body)
+    return await run_in_threadpool(_image_thumbnail, source)
 
 
 @router.get("/account")
@@ -253,12 +505,14 @@ def own_account(request: Request):
 
 @router.get("/activity")
 def activity(request: Request, images: bool = False, query: str = Query("", max_length=64),
-             page: int = Query(1, ge=1, le=100_000_000)):
+             page: int = Query(1, ge=1, le=100_000_000), period: str = "all"):
     _require_team()
     user = team.request_user(request, "owner", "operator")
     with access.job_db() as connection:
+        if not images:
+            return analytics.team_activity(connection, user["id"], query=query, period=period, page=page)
         connection.execute("BEGIN")
-        return team.staff_activity(connection, user["id"], images=images, query=query, page=page)
+        return team.staff_gallery(connection, user["id"], query=query, page=page)
 
 
 @router.get("/gallery/outputs")
@@ -271,6 +525,12 @@ async def gallery_outputs(prompt_id: str, request: Request):
 async def gallery_output(prompt_id: str, request: Request, index: int = Query(0, ge=0)):
     record = await run_in_threadpool(_gallery_record, request, prompt_id)
     return await read_media(prompt_id, "image", index, record)
+
+
+@router.get("/gallery/thumbnail")
+async def gallery_thumbnail(prompt_id: str, request: Request):
+    record = await run_in_threadpool(_gallery_record, request, prompt_id)
+    return await _generation_thumbnail(prompt_id, record)
 
 
 def _gallery_record(request, prompt_id):

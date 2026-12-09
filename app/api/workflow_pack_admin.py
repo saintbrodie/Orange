@@ -149,12 +149,19 @@ async def _preflight_and_enable(
         if not any(_routing_compatible(backend) for backend in variant_backends):
             raise HTTPException(status_code=409, detail={"message": "This backend is not ready for the alternate input workflow.", "preflight": variant_preflight})
 
-    updated = add_pack_tool_to_config(config, pack_id)
-    servers = [dict(item) if isinstance(item, dict) else item for item in (updated.get("comfyServers") or [])]
-    if models_root and isinstance(servers[server_index], dict):
-        servers[server_index]["modelsRoot"] = models_root
-    updated["comfyServers"] = servers
-    save_config(updated)
+    with _config_lock:
+        latest_config = load_config()
+        updated = add_pack_tool_to_config(latest_config, pack_id)
+        servers = [dict(item) if isinstance(item, dict) else item for item in (updated.get("comfyServers") or [])]
+        normalized_target = str(server.get("url") or "").rstrip("/")
+        target_index = next(
+            (idx for idx, item in enumerate(servers) if isinstance(item, dict) and str(item.get("url") or "").rstrip("/") == normalized_target),
+            None,
+        )
+        if models_root and target_index is not None:
+            servers[target_index]["modelsRoot"] = models_root
+        updated["comfyServers"] = servers
+        save_config(updated)
     await backend_manager.refresh_all()
     return tool, preflight
 

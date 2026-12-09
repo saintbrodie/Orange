@@ -23,10 +23,11 @@
         let card = document.getElementById('managed-comfyui-card');
         if (card) return card;
 
+        const backendsPanel = document.getElementById('settings-panel-backends');
         const heading = Array.from(document.querySelectorAll('h3')).find(
             el => el.textContent.trim() === 'System Management'
         );
-        const section = heading ? heading.closest('.pt-4') : null;
+        const section = backendsPanel || document.getElementById('comfy-servers-container')?.closest('section, div') || heading?.parentElement;
         if (!section) return null;
 
         card = document.createElement('div');

@@ -36,21 +36,12 @@ jobs:
           fi
       - name: Check JavaScript syntax
         run: |
-          node --check static/preflight.js
-          node --check static/model-bindings.js
-          node --check static/tool-config-layout.js
-          node --check static/tool-input-editor.js
-          node --check static/backend-status.js
-          node --check static/tool-ratios.js
-          node --check static/result-actions.js
-          node --check static/workflow-assets.js
-          node --check static/workflow-pack-library.js
-          node --check static/mobile-navigation.js
-          node --check static/theme-runtime.js
-          node --check static/theme-effects.js
-          node --check static/personalization.js
-          node --check static/personalization-tab-state.js
-          node --check static/setup.js
+          for script in static/*.js; do
+            case "$script" in
+              *.min.js) continue ;;
+            esac
+            node --check "$script"
+          done
       - name: Validate first-run branding
         run: |
           grep -q '/static/orange-head.svg' static/setup.html
@@ -78,6 +69,14 @@ jobs:
             echo 'Theme fonts must remain fully local/offline.'
             exit 1
           fi
+      - name: Validate offline frontend assets
+        run: |
+          test -s static/wavesurfer.min.js
+          grep -q '/static/wavesurfer.min.js' static/index.html
+          if grep -Eq '<(script|link)[^>]+(src|href)="https?://' static/*.html; then
+            echo 'Frontend HTML must not load external HTTP(S) scripts or stylesheets.'
+            exit 1
+          fi
       - name: Validate Admin tools library
         run: |
           grep -q '/static/workflow-pack-library.js' static/admin.html
@@ -95,3 +94,5 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Verify Tool Editor configuration round trips
         run: node tests/test_tool_input_editor.cjs
+      - name: Verify setup recovery
+        run: node --test tests/test_setup_frontend.cjs

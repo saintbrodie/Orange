@@ -82,63 +82,99 @@ Orange/
 ├── app/
 │   ├── main.py
 │   ├── api/
-│   │   ├── setup.py              # first-run setup and pack onboarding
-│   │   ├── generation_v2.py      # active safe /api/generate route
-│   │   ├── outputs.py            # normalized output retrieval
-│   │   ├── status.py             # queue/progress/status handling
-│   │   ├── preflight.py          # workflow/backend compatibility API
-│   │   ├── backend_status.py     # backend health surface
-│   │   ├── workflow_assets.py    # fixed workflow asset API
-│   │   ├── personalization.py    # theme/branding API
-│   │   ├── llm_api.py            # hardened LLM/admin routes
-│   │   ├── db_admin.py           # SQLite backup/restore
-│   │   └── admin.py              # admin config/analytics/system/pack endpoints
+│   │   ├── setup.py                   # first-run setup and pack onboarding
+│   │   ├── generation_v2.py           # active safe /api/generate route
+│   │   ├── generation_debug.py        # diagnostic prompt submission tracing
+│   │   ├── outputs.py                 # normalized output retrieval & sandboxed serving
+│   │   ├── status.py                  # queue/progress/status handling
+│   │   ├── preflight.py               # workflow/backend compatibility API
+│   │   ├── backend_status.py          # backend health surface
+│   │   ├── workflow_assets.py         # fixed workflow asset API
+│   │   ├── workflows.py               # workflow upload/deletion & config endpoints
+│   │   ├── workflow_pack_admin.py     # curated workflow pack install jobs & activation
+│   │   ├── media_providers.py         # cloud media provider credential & discovery API
+│   │   ├── managed_runtime.py         # managed ComfyUI lifecycle status API
+│   │   ├── managed_prompt_enhancer.py # managed local Gemma 4 runtime API
+│   │   ├── personalization.py         # theme/branding/sign-in API
+│   │   ├── llm_api.py                 # hardened LLM/prompt-enhancement routes
+│   │   ├── db_admin.py                # SQLite backup/restore
+│   │   ├── team.py                    # Team accounts, OIDC, budgets, history, storage & gallery
+│   │   └── admin.py                   # admin config/analytics/system endpoints
 │   └── core/
-│       ├── onboarding.py          # fresh-install state and install-mode detection
-│       ├── workflow_packs.py      # dependency manifests, hardware selection, materialization
-│       ├── backends.py            # health, queue-aware selection, compatibility cache
-│       ├── preflight.py           # workflow/object_info validation
-│       ├── model_bindings.py      # portable model resolution and backend bindings
-│       ├── video_controls.py      # duration conversion and optional-input variants
-│       ├── submission.py          # safe Comfy request classification
-│       ├── workflow_assets.py     # managed fixed-image discovery/storage
-│       ├── outputs.py             # output normalization helpers
-│       ├── config.py              # config/default merging and workflow loading
-│       ├── config_validation.py   # config validation
-│       ├── database.py            # usage/job SQLite storage and migrations
-│       ├── personalization.py     # personalization validation/persistence
-│       ├── public_config.py       # safe public config projection
-│       ├── llm.py                 # multi-provider async LLM client
-│       └── rate_limit.py          # request limiting helpers
-├── workflow-packs/                # curated pack manifests
+│       ├── access.py                  # access modes (Local/Open LAN/Team), sessions & job ownership
+│       ├── listener.py                # listener config (runtime/listener.json) & bind policy
+│       ├── team.py                    # Team roles, users, invites, password resets & cleanup
+│       ├── team_directory.py          # searchable/filterable/paginated account directory
+│       ├── team_tools.py              # teams/groups, global availability & per-account overrides
+│       ├── oidc.py                    # OpenID Connect (PKCE S256, RS256) & single-use invites
+│       ├── budgets.py                 # monthly workspace/member USD budgets & reconciliation
+│       ├── analytics.py               # role-scoped Team activity & gallery queries
+│       ├── comfy_archive.py           # background ComfyUI output archiving & storage stats
+│       ├── history_privacy.py         # Owner history-saving toggle, 24h TTL & history deletion
+│       ├── onboarding.py              # fresh-install state and install-mode detection
+│       ├── workflow_packs.py          # dependency manifests, hardware selection, materialization
+│       ├── backends.py                # health, queue-aware selection, compatibility cache
+│       ├── preflight.py               # workflow/object_info validation
+│       ├── model_bindings.py          # portable model resolution and backend bindings
+│       ├── video_controls.py          # duration conversion and optional-input variants
+│       ├── submission.py              # safe Comfy request classification
+│       ├── workflow_assets.py         # managed fixed-image discovery/storage
+│       ├── outputs.py                 # output normalization & metadata scrubbing helpers
+│       ├── media_providers.py         # cloud media provider catalog & validation
+│       ├── media_cloud.py             # native cloud provider adapters
+│       ├── media_aggregators.py       # capability-aware aggregator adapters (OpenRouter, etc.)
+│       ├── media_downloads.py         # safe cloud media download & host validation
+│       ├── media_jobs.py              # SQLite-backed async cloud media job manager
+│       ├── media_provider_config.py   # server-side cloud/model provider credentials
+│       ├── huggingface.py             # Hugging Face credential & download integration
+│       ├── civitai.py                 # Civitai credential & download integration
+│       ├── config.py                  # config/default merging and workflow loading
+│       ├── config_validation.py       # config validation & reserved filename protection
+│       ├── database.py                # usage/job SQLite storage, WAL mode & migrations
+│       ├── personalization.py         # personalization validation/persistence
+│       ├── public_config.py           # safe public config projection
+│       ├── llm.py                     # multi-provider async LLM client
+│       └── rate_limit.py              # request & failed-login rate limiting helpers
+├── workflow-packs/                    # curated pack manifests
+├── scripts/
+│   ├── run_orange.py                  # cross-platform launcher reading listener settings
+│   ├── team_owner.py                  # headless Team owner setup and host recovery
+│   └── verify_comfyui_runtime.py      # managed ComfyUI runtime check
 ├── static/
-│   ├── setup.html / setup.js      # first-run browser wizard
-│   ├── index.html / app.js
+│   ├── setup.html / setup.js          # first-run browser wizard
+│   ├── index.html / app.js / generation-workspace.css
 │   ├── admin.html / admin.js
-│   ├── tool-input-editor.js       # shared input/mode configuration
-│   ├── tool-config-layout.js      # Overview / Inputs / Check & save
-│   ├── model-bindings.js          # backend model-location controls
+│   ├── team.html / team.js / team.css # Team login, Account Management, Teams & Budgets
+│   ├── team-history.js / team-history.css # Generate "My generation history" drawer
+│   ├── general-settings.js            # tabbed General Settings & System listener UI
+│   ├── media-providers.js             # cloud/model API Keys UI
+│   ├── managed-comfyui.js             # managed ComfyUI card (Admin → Backends)
+│   ├── managed-prompt-enhancer.js     # managed Gemma 4 install/removal UI
+│   ├── tool-input-editor.js           # shared input/mode configuration
+│   ├── tool-config-layout.js          # Overview / Inputs / Check & save
+│   ├── model-bindings.js              # backend model-location controls
 │   ├── preflight.js
 │   ├── backend-status.js
 │   ├── workflow-assets.js
 │   ├── personalization.js
 │   ├── theme-runtime.js
 │   ├── theme-effects.js
+│   ├── tailwind.min.js / lucide.min.js / wavesurfer.min.js # vendored offline libs
 │   ├── themes/presets.json
 │   └── theme-assets/
 ├── workflows/
-│   ├── defaults/                  # tracked curated/default workflows
+│   ├── defaults/                      # tracked curated/default workflows
 │   ├── prompts/
 │   ├── branding/
 │   ├── personalization.json
-│   └── workflows-config.json      # active local configuration
+│   └── workflows-config.json          # active local configuration
 ├── tests/
 ├── run.bat
 ├── run.sh
 └── requirements.txt
 ```
 
-Some older route implementations remain for compatibility, but `app/main.py` deliberately registers the hardened routes first. Route-precedence regression tests protect the active generation, output, LLM, and database paths from accidentally falling back to legacy implementations.
+`app/main.py` registers the active hardened routers for `/api/generate`, `/api/output`, `/api/enhance-prompt`, `/api/admin/llm/models`, and `/api/admin/db/*` (legacy shadowed routes have been removed). Route-precedence regression tests protect these active paths against accidental fallback.
 
 ## First-Run Onboarding
 
@@ -146,7 +182,7 @@ A genuinely fresh install is marked setup-pending and redirects `/` and `/admin`
 
 Existing installations are migrated as already configured so upgrading Orange does not unexpectedly replace active configuration or force the administrator through onboarding again.
 
-Fresh setup is localhost-only by default. `ORANGE_ALLOW_REMOTE_SETUP=1` can allow the setup API from a trusted Open LAN deployment. The launcher binds to loopback in Local mode and to the LAN in `ORANGE_ACCESS_MODE=open-lan`.
+Fresh setup is localhost-only by default. `ORANGE_ALLOW_REMOTE_SETUP=1` can allow the setup API from a trusted Open LAN deployment. `scripts/run_orange.py` applies saved listener settings from `runtime/listener.json` (or `ORANGE_ACCESS_MODE` / `ORANGE_PORT` / `ORANGE_ALLOW_LAN_HTTP=1` before settings are saved), binding to loopback in Local mode and to the LAN in `open-lan` or `team` modes.
 
 The wizard:
 
@@ -162,6 +198,23 @@ The wizard:
 10. enters the normal Generate UI, or Admin when no tools were selected
 
 A fresh process initially receives a random bootstrap Admin credential, so new deployments do not expose the historical tracked `orangeadmin` template value as a usable first-run secret.
+
+## Access Modes and Team Accounts
+
+`app/core/access.py` and `app/core/listener.py` implement three access modes (`local`, `open-lan`, and `team`), configured via **Admin → General Settings → System** and stored in `runtime/listener.json` for `scripts/run_orange.py`:
+
+- **Local** — loopback-only listener for single-machine use.
+- **Open LAN** — shares Generate on a trusted private network using a 30-day browser cookie (`runtime/job-access.db`) so guests only see their own jobs and outputs. Tool availability, prompt enhancement, and custom DNS hosts are controlled with `ORANGE_LAN_TOOLS`, `ORANGE_LAN_PROMPT_ENHANCEMENT`, and `ORANGE_LAN_HOSTS`.
+- **Team** — uses authenticated accounts (`owner`, `operator`, `member`), server-side sessions, invite links, password resets, and `python -m scripts.team_owner` for headless owner bootstrap or recovery.
+
+Team subsystems persist state in `runtime/job-access.db` (WAL-backed) alongside `runtime/comfy-media/`:
+
+- **OIDC SSO (`app/core/oidc.py`)** — optional OpenID Connect confidential web client (`S256` PKCE, `RS256` ID tokens, single-use organization invites, and account linking/unlinking) for HTTPS deployments behind a trusted reverse proxy (`ORANGE_TEAM_ORIGIN`, `ORANGE_TEAM_PROXY_IPS`).
+- **Teams and tool policies (`app/core/team_tools.py`, `app/core/team_directory.py`)** — workspace-wide tool toggles, team/group memberships, per-account allow/deny overrides, and a searchable, filterable, sortable paginated Account Management directory.
+- **Monthly API budgets (`app/core/budgets.py`)** — workspace and per-member monthly USD limits reset on UTC month boundaries, with pre-dispatch reservation, provider-reported cost reconciliation, and immediate release when local validation or pre-dispatch rejection fails before execution.
+- **ComfyUI archiving & history privacy (`app/core/comfy_archive.py`, `app/core/history_privacy.py`, `app/core/analytics.py`)** — background output archiving under `runtime/comfy-media/` governed by per-backend storage policy (**Save a copy in Orange** vs **Keep files on the backend**), Owner history-saving toggles under **Admin → Storage** (with a 24-hour temporary retrieval window when disabled), opt-in generation history deletion (individual deletion and clearing own history in **My generations** / **Gallery**), full Orange-side asset purge on user removal, and role-scoped Staff Analytics & Gallery views.
+
+For Team jobs, Orange assigns `filename_prefix` on the submission copy to save media under `Orange/<job-id>/` on the ComfyUI backend. The media and archive paths require remote file references to belong to that folder. Existing Orange archives can serve files directly. The background worker checks completion for jobs with saved history under either storage policy and copies files only when archiving is enabled for the backend.
 
 ## Curated Workflow Packs
 
@@ -317,7 +370,7 @@ A workflow-specific rejection can fail over without poisoning the backend's glob
 
 `app/api/status.py` combines ComfyUI queue/history/websocket information into user-facing generation status.
 
-The output layer normalizes image, video, audio, and text results. Image metadata stripping is performed before serving user-facing images where applicable.
+The output layer normalizes image, video, audio, and text results. When `scrubMetadata` is enabled (the default), Orange strips embedded metadata from images (preserving animation), clears MP4 metadata boxes, and uses FFmpeg for other supported audio/video containers before serving or archiving outputs. Served image endpoints enforce a raster-only allowlist (blocking SVG responses) and set `X-Content-Type-Options: nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`.
 
 Because Orange stores the backend that accepted each prompt, status and output retrieval can target the correct ComfyUI machine in a multi-backend deployment.
 
@@ -347,11 +400,11 @@ Configuration validation rejects malformed backend URLs, unsafe workflow paths, 
 
 ## Database Reliability
 
-Orange uses SQLite for generation/usage records.
+Orange uses SQLite for two local databases: `usage_logs.db` for generation/usage records and cloud media jobs, and `runtime/job-access.db` for access-control ownership, Team accounts, sessions, OIDC identities, teams/tool policies, and monthly API budgets.
 
-The active database uses WAL mode and additive schema migrations. Backup uses SQLite's backup API to produce a transactionally consistent, self-contained file rather than copying a live WAL-backed database blindly.
+Both databases use WAL mode and additive schema migrations. Backup uses SQLite's backup API to produce a transactionally consistent, self-contained file rather than copying a live WAL-backed database blindly.
 
-Restore validates the uploaded database, restores through SQLite, and immediately reapplies current additive migrations so older Orange backups remain usable.
+Restore requires the cloud queue to be idle. The job manager blocks new cloud submissions and download retries while the worker validates the upload, stores a pre-restore backup under `runtime/db-backups/`, restores through SQLite, and reapplies additive migrations for older backups. Validation rejects SQLite triggers, views, and virtual tables.
 
 Optional usage retention can be controlled with `ORANGE_USAGE_RETENTION_DAYS`; `0` keeps records indefinitely.
 
@@ -359,7 +412,7 @@ Optional usage retention can be controlled with `ORANGE_USAGE_RETENTION_DAYS`; `
 
 Prompt enhancement is optional and intentionally separate from generation routing.
 
-`app/core/llm.py` supports OpenAI/OpenAI-compatible endpoints, Ollama, Gemini, and Anthropic. Provider validation prevents unsafe/malformed base URLs and avoids leaking keys in provider errors. Environment variables can override configured cloud API keys.
+`app/core/llm.py` supports Orange's managed local Gemma 4 runtime (`managed`), direct cloud providers (Google, OpenAI, OpenRouter, Venice, xAI, Anthropic via centralized API Keys), and OpenAI-compatible local servers (Ollama, LM Studio, llama.cpp). Provider validation blocks link-local, unspecified, or malformed base URLs, restricts server environment API keys (`OPENAI_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`) strictly to official HTTPS provider endpoints (never custom `baseUrl`s), and avoids leaking keys in provider errors. Local/self-hosted prompt enhancers work automatically across Local, Open LAN, and Team modes, while cloud prompt enhancement is opt-in for Open LAN and Team via `llm.allowShared` (or `ORANGE_LAN_PROMPT_ENHANCEMENT=1` in Open LAN).
 
 Tool-specific and global prompt files use a tracked-default/local-override pattern so Git updates do not overwrite deployment-specific prompts.
 
@@ -377,7 +430,7 @@ See [PERSONALIZATION.md](PERSONALIZATION.md).
 
 ## Frontend
 
-The user interface remains vanilla HTML/JavaScript with a bundled Tailwind browser runtime and local Lucide bundle. Tailwind's browser-build warning remains known console noise; replacing it with compiled CSS would be a separate frontend build-system migration.
+The user interface remains vanilla HTML/JavaScript with locally vendored libraries (`tailwind.min.js`, `lucide.min.js`, `wavesurfer.min.js`) and local font assets so Orange runs completely offline with zero external CDN requests. Tailwind's browser-build warning remains known console noise; replacing it with compiled CSS would be a separate frontend build-system migration.
 
 The generator remains intentionally small even as Admin/operations code grows.
 
@@ -411,14 +464,16 @@ Pinokio is an enhanced deployment mode, not an Orange runtime dependency.
 
 ## Testing Strategy
 
-CI runs on Python 3.10 and 3.12 and checks:
+CI runs on Python 3.10 and 3.12 (with Node.js checks) and verifies:
 
 - Python compilation
-- JavaScript syntax
+- JavaScript syntax across all non-minified `static/*.js`
+- offline frontend asset compliance (no external `http(s)://` script/link asset tags in `static/*.html`)
 - theme and every workflow-pack manifest JSON
-- unit/regression tests
+- Node frontend tests (`tests/test_tool_input_editor.cjs`, `tests/test_setup_frontend.cjs`)
+- Python unit/regression tests
 
-Coverage includes onboarding migration/security, workflow-pack catalog and precision selection, pack materialization, Admin pack installation, Krea's intentional Wan VAE, SeedVR2 native nodes, configuration safety, SQLite backup/restore, output normalization, LLM validation, personalization, Preflight semantics, workflow assets, backend scoring/compatibility, route precedence, submission retry safety, and two-backend generation failover.
+Coverage includes onboarding migration/security, access modes and listener config, Team accounts/roles/directory/teams, OIDC SSO, monthly API budgets and pre-dispatch reservation release, ComfyUI output archiving, history privacy, Staff Analytics & Gallery, cloud media providers/redaction/downloads, workflow-pack catalog and precision selection, pack materialization, Admin pack installation, Krea's intentional Wan VAE, SeedVR2 native nodes, configuration safety, SQLite backup/restore, output normalization/sandbox headers, LLM validation, personalization, Preflight semantics, workflow assets, backend scoring/compatibility, route precedence, submission retry safety, and two-backend generation failover.
 
 ## Development Direction
 

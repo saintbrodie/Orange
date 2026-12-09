@@ -1,5 +1,8 @@
-_STATUS = "CASE WHEN u.enabled=0 THEN 'disabled' WHEN u.password_hash IS NULL THEN 'pending' ELSE 'active' END"
-_COUNT = "(SELECT COUNT(*) FROM generation_access WHERE owner_id=u.id)"
+from app.core.team import accepted_account_sql
+
+_ACCEPTED = accepted_account_sql("u")
+_STATUS = f"CASE WHEN u.enabled=0 THEN 'disabled' WHEN {_ACCEPTED} THEN 'active' ELSE 'pending' END"
+_COUNT = "(SELECT COUNT(*) FROM generation_access WHERE owner_id=u.id AND purge_at IS NULL)"
 _FIRST_TEAM = """(SELECT MIN(g.name_key) FROM team_groups g JOIN team_group_members m ON m.group_id=g.id
     WHERE m.user_id=u.id)"""
 _SORT_FIELDS = {"user": "u.handle", "role": "u.role", "status": _STATUS, "team": _FIRST_TEAM,
@@ -34,7 +37,7 @@ def find_accounts(connection, filters):
     # Keep missing teams and unknown creation dates at the end in both directions.
     missing = f"{sort} IS NULL, " if filters.sort in {"team", "date"} else ""
     results = connection.execute(f"""SELECT u.id, u.handle, u.role, u.enabled, u.created_at,
-        u.password_hash IS NOT NULL AS accepted, {_COUNT} AS generation_count FROM team_users u
+        {_ACCEPTED} AS accepted, {_COUNT} AS generation_count FROM team_users u
         WHERE {where} ORDER BY {missing}{sort} {order}, u.handle ASC LIMIT ? OFFSET ?""",
         (*params, filters.page_size, (page - 1) * filters.page_size))
     accounts = {row["id"]: {**dict(row), "teams": []} for row in results}

@@ -127,12 +127,12 @@
   ];
   const colorGrid = container.querySelector('#custom-colors');
   colorFields.forEach(([key, label]) => {
-    const wrapper = document.createElement('label');
+    const wrapper = document.createElement('div');
     wrapper.className = 'space-y-1';
-    const title = document.createElement('span'); title.className = 'text-[10px] uppercase font-bold tracking-wider text-zinc-500'; title.textContent = label;
+    const title = document.createElement('span'); title.className = 'text-[10px] uppercase font-bold tracking-wider text-zinc-400'; title.textContent = label;
     const row = document.createElement('div'); row.className = 'flex gap-2';
-    const picker = document.createElement('input'); picker.type = 'color'; picker.id = `custom-${key}-picker`; picker.className = 'w-11 h-10 bg-zinc-950 border border-zinc-800 rounded-lg p-1';
-    const text = document.createElement('input'); text.id = `custom-${key}`; text.maxLength = 7; text.className = 'min-w-0 flex-1 bg-zinc-950 border border-zinc-800 rounded-lg px-2 text-xs font-mono';
+    const picker = document.createElement('input'); picker.type = 'color'; picker.id = `custom-${key}-picker`; picker.setAttribute('aria-label', `${label} color picker`); picker.className = 'w-11 h-10 bg-zinc-950 border border-zinc-800 rounded-lg p-1';
+    const text = document.createElement('input'); text.id = `custom-${key}`; text.maxLength = 7; text.setAttribute('aria-label', `${label} hex color`); text.className = 'min-w-0 flex-1 bg-zinc-950 border border-zinc-800 rounded-lg px-2 text-xs font-mono';
     picker.addEventListener('input', () => { text.value = picker.value; updatePreview(); });
     text.addEventListener('input', () => { if (/^#[0-9a-f]{6}$/i.test(text.value)) picker.value = text.value; updatePreview(); });
     row.append(picker, text); wrapper.append(title, row); colorGrid.appendChild(wrapper);
@@ -148,7 +148,7 @@
     container.classList.add('hidden');
   }
 
-  document.querySelectorAll('#tab-general,#tab-tools,#tab-team,#tab-analytics,#tab-gallery').forEach(other => {
+  document.querySelectorAll('.admin-tab:not(#tab-personalization)').forEach(other => {
     other.addEventListener('click', () => container.classList.add('hidden'));
   });
   document.getElementById('logout-btn')?.addEventListener('click', () => container.classList.add('hidden'));
@@ -205,6 +205,7 @@
     const target = document.getElementById('theme-cards'); target.textContent = '';
     Object.entries(presets).forEach(([id, preset]) => {
       const button = document.createElement('button'); button.type = 'button'; button.className = `theme-card ${id === selectedTheme ? 'active' : ''}`;
+      button.setAttribute('aria-pressed', String(id === selectedTheme));
       const top = document.createElement('div'); top.className = 'flex items-center gap-3';
       const img = document.createElement('img'); img.src = preset.head || '/static/orange-head.svg'; img.alt = '';
       const copy = document.createElement('div');
@@ -288,7 +289,7 @@
     const button = document.getElementById('personalization-save'); button.disabled = true;
     try {
       const res = await adminFetch('/api/admin/personalization', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(collect()) });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || 'Save failed');
       state = data; hydrate(); await window.OrangePersonalization?.apply?.(state); showMessage('Personalization saved and applied.');
     } catch (err) { showMessage(err.message || 'Could not save personalization.', true); }
@@ -299,15 +300,19 @@
     if (!file) return;
     const body = new FormData(); body.append('file', file);
     const res = await adminFetch(`/api/admin/personalization/branding/${kind}`, { method: 'POST', body });
-    const data = await res.json(); if (!res.ok) throw new Error(data.detail || 'Upload failed'); state = data; syncAssetPreview(kind); updatePreview(); await window.OrangePersonalization?.apply?.(state);
+    const data = await res.json().catch(() => ({})); if (!res.ok) throw new Error(data.detail || 'Upload failed'); state = data; syncAssetPreview(kind); updatePreview(); await window.OrangePersonalization?.apply?.(state);
   }
   ['logo', 'icon'].forEach(kind => {
     const input = document.getElementById(`${kind}-file`);
     document.getElementById(`upload-${kind}`).addEventListener('click', () => input.click());
     input.addEventListener('change', async () => { try { await upload(kind, input.files?.[0]); showMessage(`${kind === 'logo' ? 'Logo' : 'Icon'} uploaded.`); } catch (e) { showMessage(e.message, true); } finally { input.value = ''; } });
     document.getElementById(`remove-${kind}`).addEventListener('click', async () => {
-      const res = await adminFetch(`/api/admin/personalization/branding/${kind}`, { method: 'DELETE' });
-      if (res.ok) { state = await res.json(); syncAssetPreview(kind); updatePreview(); await window.OrangePersonalization?.apply?.(state); }
+      try {
+        const res = await adminFetch(`/api/admin/personalization/branding/${kind}`, { method: 'DELETE' });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || 'Remove failed');
+        state = data; syncAssetPreview(kind); updatePreview(); await window.OrangePersonalization?.apply?.(state);
+      } catch (e) { showMessage(e.message || 'Could not remove asset.', true); }
     });
   });
 

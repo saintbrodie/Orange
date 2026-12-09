@@ -1,11 +1,12 @@
 :root {
   --orange-accent: #f97316;
   --orange-accent-2: #ea580c;
+  --orange-on-accent: #ffffff;
   --orange-bg: #09090b;
   --orange-panel: #18181b;
   --orange-panel-2: #27272a;
   --orange-text: #f4f4f5;
-  --orange-muted: #71717a;
+  --orange-muted: #9494a0;
   --orange-radius: 24px;
   --orange-glow: color-mix(in srgb, var(--orange-accent) 24%, transparent);
 }
@@ -114,12 +115,27 @@ html[data-orange-theme] #logout-btn {
 
 .orange-theme-mascot { transition: transform .35s ease, filter .35s ease; }
 html[data-orange-motion="playful"] .orange-theme-mascot:hover { transform: translateY(-3px) rotate(-1.5deg) scale(1.025); }
-html[data-orange-motion="reduced"] *,
-html[data-orange-motion="reduced"] *::before,
-html[data-orange-motion="reduced"] *::after {
-  animation-duration: 0.001ms !important;
-  animation-iteration-count: 1 !important;
-  transition-duration: 0.001ms !important;
+html[data-orange-motion="reduced"] .mesh-blob,
+html[data-orange-motion="reduced"] body::before,
+html[data-orange-motion="reduced"] body::after,
+html[data-orange-motion="reduced"] .animate-pulse,
+html[data-orange-motion="reduced"] .animate-bounce {
+  animation: none !important;
+}
+html[data-orange-motion="reduced"] .orange-theme-mascot:hover {
+  transform: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mesh-blob,
+  body::before,
+  body::after,
+  .animate-pulse,
+  .animate-bounce {
+    animation: none !important;
+  }
+  .orange-theme-mascot:hover {
+    transform: none !important;
+  }
 }
 
 /* Preset background layer. Keep it visual-only, event-free, and behind content. */
@@ -148,6 +164,7 @@ body::after { transition: opacity .35s ease; }
 }
 
 /* CYBER: intentionally Matrix/terminal inspired, not generic cyan sci-fi. */
+html[data-orange-effect="cyber"] { --orange-on-accent: #071209; }
 html[data-orange-effect="cyber"] .mesh-blob { opacity: .075 !important; filter: blur(150px) !important; }
 html[data-orange-effect="cyber"] body::before {
   opacity: .72;
@@ -196,6 +213,33 @@ html[data-orange-effect="princess"] .theme-card,
 html[data-orange-effect="princess"] button:not(#generate-btn):not(#personalization-save) {
   text-shadow: none !important;
 }
+html[data-orange-effect="princess"] .bg-red-950\/50 {
+  background-color: #ffe4e8 !important;
+  border-color: #e11d48 !important;
+}
+html[data-orange-effect="princess"] .text-red-200 {
+  color: #881337 !important;
+}
+html[data-orange-effect="princess"] .bg-emerald-950\/40 {
+  background-color: #dcfce7 !important;
+  border-color: #16a34a !important;
+}
+html[data-orange-effect="princess"] .text-emerald-200 {
+  color: #14532d !important;
+}
+html[data-orange-effect="princess"] .text-green-400 {
+  color: #15803d !important;
+}
+html[data-orange-effect="princess"] #download-btn {
+  background-color: #ffffff !important;
+  color: #4a1734 !important;
+  border: 1px solid #d8a2bd !important;
+}
+html[data-orange-effect="princess"] #mobile-ai-status {
+  color: #4a1734 !important;
+  border-color: #d8a2bd !important;
+  background-color: rgba(255, 255, 255, 0.85) !important;
+}
 
 /* ARCADE: 80s cabinet / outrun rather than modern gaming. */
 html[data-orange-effect="arcade"] .mesh-blob { opacity: .13 !important; filter: blur(130px) !important; }
@@ -234,6 +278,7 @@ html[data-orange-effect="botanical"] body::before {
     radial-gradient(ellipse at 8% 90%, rgba(132,169,140,.16), transparent 30%),
     radial-gradient(ellipse at 92% 5%, rgba(217,119,69,.10), transparent 28%);
 }
+html[data-orange-effect="midnight"] { --orange-on-accent: #09090b; }
 html[data-orange-effect="midnight"] body::before {
   opacity: .55;
   background-image:

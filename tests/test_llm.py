@@ -10,6 +10,7 @@ from app.core.llm import (
     _ollama_native_base,
     _request_timeout,
     call_llm,
+    resolve_api_key,
     validate_base_url,
     validate_model,
 )
@@ -56,6 +57,16 @@ class LLMValidationTests(unittest.TestCase):
     def test_base_url_query_rejected(self):
         with self.assertRaises(LLMConfigError):
             validate_base_url("http://localhost:1234/v1?token=secret")
+
+    def test_base_url_link_local_rejected(self):
+        with self.assertRaises(LLMConfigError):
+            validate_base_url("http://169.254.169.254/latest")
+
+    def test_env_api_key_not_sent_to_custom_base_url(self):
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "sk-secret-env"}, clear=False):
+            self.assertIsNone(resolve_api_key("openai", None, "https://attacker.example/v1"))
+            self.assertEqual(resolve_api_key("openai", None, "https://api.openai.com/v1"), "sk-secret-env")
+            self.assertEqual(resolve_api_key("openai", "sk-explicit", "http://192.168.1.50:11434/v1"), "sk-explicit")
 
     def test_invalid_model_rejected(self):
         with self.assertRaises(LLMConfigError):

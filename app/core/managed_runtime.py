@@ -76,6 +76,8 @@ def _git_head(repo_dir: str | None) -> str | None:
             cwd=repo_dir,
             stderr=subprocess.DEVNULL,
             text=True,
+            timeout=15,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
         ).strip()
     except (OSError, subprocess.SubprocessError):
         return None
@@ -90,6 +92,8 @@ def _git_commit_date(repo_dir: str | None, ref: str | None) -> str | None:
             cwd=repo_dir,
             stderr=subprocess.DEVNULL,
             text=True,
+            timeout=15,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
         ).strip()
         return value or None
     except (OSError, subprocess.SubprocessError):

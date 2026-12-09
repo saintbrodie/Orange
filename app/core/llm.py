@@ -1,7 +1,7 @@
 import ipaddress
 import os
 from typing import Any, Optional
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 
@@ -54,7 +54,7 @@ def validate_model(model: str) -> str:
     value = str(model or "").strip()
     if not value:
         raise LLMConfigError("Prompt enhancement model is not configured.")
-    if len(value) > 256 or any(ord(char) < 32 for char in value):
+    if len(value) > 256 or any(ord(char) < 32 or char.isspace() for char in value) or ".." in value or "?" in value or "#" in value:
         raise LLMConfigError("Prompt enhancement model name is invalid.")
     return value
 
@@ -73,9 +73,27 @@ def validate_base_url(base_url: Optional[str]) -> Optional[str]:
         raise LLMConfigError("Prompt enhancement base URL must not contain credentials.")
     if parsed.query or parsed.fragment:
         raise LLMConfigError("Prompt enhancement base URL must not contain a query string or fragment.")
+    try:
+        address = ipaddress.ip_address(parsed.hostname)
+    except ValueError:
+        address = None
+    if address is not None and (address.is_link_local or address.is_unspecified):
+        raise LLMConfigError("Prompt enhancement base URL points to a disallowed address.")
 
     normalized_path = parsed.path.rstrip("/")
     return urlunsplit((parsed.scheme, parsed.netloc, normalized_path, "", ""))
+
+
+def _official_endpoint_allowed(provider: str, base_url: Optional[str]) -> bool:
+    expected = {
+        "openai": "api.openai.com",
+        "gemini": "generativelanguage.googleapis.com",
+        "anthropic": "api.anthropic.com",
+    }.get(provider)
+    if not expected or not base_url:
+        return True
+    target = urlsplit(base_url)
+    return target.scheme == "https" and (target.hostname or "").lower() == expected and target.port in (None, 443)
 
 
 def resolve_api_key(provider: str, api_key: Optional[str], base_url: Optional[str] = None) -> Optional[str]:
@@ -84,18 +102,16 @@ def resolve_api_key(provider: str, api_key: Optional[str], base_url: Optional[st
         return str(api_key or "").strip() or None
     if provider == "openai-cloud":
         provider = "openai"
+    official = _official_endpoint_allowed(provider, base_url)
     env_name = ENV_KEYS.get(provider)
-    env_value = os.environ.get(env_name) if env_name else None
+    env_value = os.environ.get(env_name) if env_name and official else None
     value = env_value or str(api_key or "").strip()
-    if not value and provider in {"openai", "gemini", "anthropic"}:
-        expected = {"openai": "api.openai.com", "gemini": "generativelanguage.googleapis.com", "anthropic": "api.anthropic.com"}[provider]
-        target = urlsplit(base_url) if base_url else None
-        if target is None or (target.scheme == "https" and target.hostname == expected and target.port in (None, 443)):
-            from app.core.media_provider_config import credential
-            try:
-                value = credential("google" if provider == "gemini" else provider)
-            except OSError:
-                value = None
+    if not value and provider in {"openai", "gemini", "anthropic"} and official:
+        from app.core.media_provider_config import credential
+        try:
+            value = credential("google" if provider == "gemini" else provider)
+        except OSError:
+            value = None
     return value or None
 
 
@@ -370,7 +386,8 @@ async def call_llm(
                 )
 
         if provider == "gemini":
-            url = _gemini_endpoint(base_url, f"models/{model}:generateContent")
+            gemini_model = quote(model.removeprefix("models/"), safe="")
+            url = _gemini_endpoint(base_url, f"models/{gemini_model}:generateContent")
             data = await _post_json(
                 client,
                 url,

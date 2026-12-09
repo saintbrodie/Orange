@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from PIL import Image, UnidentifiedImageError
 
 from app.api.admin import verify_admin
-from app.core.config import PROJECT_ROOT
+from app.core.config import PROJECT_ROOT, is_reserved_workflow_file
 from app.core.workflow_assets import (
     asset_directory,
     list_workflow_assets,
@@ -25,7 +25,7 @@ def _ensure_workflow_exists(workflow_file: str) -> str:
     name = os.path.basename(str(workflow_file or "").strip())
     if not name or name != str(workflow_file or "").strip() or not name.lower().endswith(".json"):
         raise HTTPException(status_code=400, detail="Invalid workflow filename")
-    if name == "workflows-config.json":
+    if is_reserved_workflow_file(name):
         raise HTTPException(status_code=400, detail="Config file cannot have workflow assets")
 
     candidates = [

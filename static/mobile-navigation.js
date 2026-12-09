@@ -1,6 +1,7 @@
 (() => {
     const MOBILE_BREAKPOINT = 640;
-    const ADMIN_BREAKPOINT = 1180;
+    const ADMIN_BREAKPOINT = 1280;
+    let openDrawer;
 
     function isMobile() {
         return window.innerWidth <= MOBILE_BREAKPOINT;
@@ -15,7 +16,7 @@
         const style = document.createElement('style');
         style.id = 'orange-admin-compact-nav-styles';
         style.textContent = `
-            @media (min-width: 641px) and (max-width: 1180px) {
+            @media (min-width: 641px) and (max-width: ${ADMIN_BREAKPOINT}px) {
                 body:has(#admin-menu) > nav {
                     flex-wrap: nowrap !important;
                     gap: .75rem !important;
@@ -60,6 +61,7 @@
                     opacity: 1;
                     pointer-events: auto;
                 }
+                body.orange-mobile-menu-open { overflow: hidden !important; }
                 #mobile-admin-drawer {
                     display: flex !important;
                     position: fixed;
@@ -138,27 +140,45 @@
     function ensureBackdrop() {
         let backdrop = document.getElementById('mobile-nav-backdrop');
         if (backdrop) return backdrop;
-        backdrop = document.createElement('button');
+        backdrop = document.createElement('div');
         backdrop.id = 'mobile-nav-backdrop';
-        backdrop.type = 'button';
-        backdrop.setAttribute('aria-label', 'Close menu');
+        backdrop.setAttribute('aria-hidden', 'true');
         backdrop.addEventListener('click', closeMenus);
         document.body.appendChild(backdrop);
         return backdrop;
     }
 
     function closeMenus() {
+        if (!openDrawer) return;
+        const { button, drawer, background, fallbackFocus } = openDrawer;
+        openDrawer = null;
         document.body.classList.remove('orange-mobile-menu-open');
-        document.getElementById('mobile-tool-menu-btn')?.setAttribute('aria-expanded', 'false');
-        document.getElementById('mobile-admin-menu-btn')?.setAttribute('aria-expanded', 'false');
+        drawer.inert = true;
+        button.setAttribute('aria-expanded', 'false');
+        background.forEach(element => { element.inert = false; });
+        const focusTarget = button.getClientRects().length ? button : fallbackFocus();
+        focusTarget?.focus({ preventScroll: true });
     }
 
-    function openMenu(button) {
-        const isAdminButton = button?.id === 'mobile-admin-menu-btn';
-        if (isAdminButton ? !isAdminCompact() : !isMobile()) return;
-        ensureBackdrop();
-        document.body.classList.add('orange-mobile-menu-open');
-        button?.setAttribute('aria-expanded', 'true');
+    function connectDrawer(button, drawer, closeButton, fitsViewport, fallbackFocus) {
+        drawer.inert = true;
+        drawer.setAttribute('role', 'dialog');
+        drawer.setAttribute('aria-modal', 'true');
+        button.setAttribute('aria-expanded', 'false');
+        button.setAttribute('aria-controls', drawer.id);
+        button.setAttribute('aria-haspopup', 'dialog');
+        button.addEventListener('click', () => {
+            if (!fitsViewport() || openDrawer) return;
+            const backdrop = ensureBackdrop();
+            const background = [...document.body.children].filter(element =>
+                element !== backdrop && element !== drawer && !element.inert && !element.matches('script, style'));
+            openDrawer = { button, drawer, background, fitsViewport, fallbackFocus };
+            document.body.classList.add('orange-mobile-menu-open');
+            button.setAttribute('aria-expanded', 'true');
+            drawer.inert = false;
+            closeButton.focus({ preventScroll: true });
+            background.forEach(element => { element.inert = true; });
+        });
     }
 
     function makeIconButton(id, label, iconName) {
@@ -167,7 +187,6 @@
         button.type = 'button';
         button.className = 'mobile-menu-trigger';
         button.setAttribute('aria-label', label);
-        button.setAttribute('aria-expanded', 'false');
         const icon = document.createElement('i');
         icon.setAttribute('data-lucide', iconName);
         icon.className = 'w-5 h-5';
@@ -211,9 +230,9 @@
             button.append(label, mark);
 
             button.addEventListener('click', () => {
+                closeMenus();
                 original.click();
                 setCurrentTool(name);
-                closeMenus();
             });
             drawerList.appendChild(button);
         });
@@ -244,7 +263,10 @@
             const name = document.createElement('strong');
             name.id = 'mobile-current-tool-name';
             name.textContent = 'Loading…';
-            currentTool.append(eyebrow, name);
+            const status = document.createElement('span');
+            status.id = 'mobile-ai-status';
+            status.hidden = true;
+            currentTool.append(eyebrow, name, status);
         }
 
         let drawer = document.getElementById('mobile-tool-drawer');
@@ -274,10 +296,8 @@
         }
 
         const menuButton = makeIconButton('mobile-tool-menu-btn', 'Choose tool', 'menu');
-        menuButton.addEventListener('click', () => {
-            if (document.body.classList.contains('orange-mobile-menu-open')) closeMenus();
-            else openMenu(menuButton);
-        });
+        connectDrawer(menuButton, drawer, drawer.querySelector('#mobile-tool-menu-close'), isMobile,
+            () => [...toolTabs.children].find(originalToolIsActive) || toolTabs.querySelector('button'));
 
         const vramWarning = document.getElementById('vram-warning');
         sidebar.insertBefore(currentTool, vramWarning || sidebar.lastElementChild);
@@ -311,8 +331,8 @@
         text.textContent = original.textContent.trim();
         button.append(icon, text);
         button.addEventListener('click', () => {
-            original.click();
             closeMenus();
+            original.click();
             window.setTimeout(syncAdminActiveState, 0);
         });
         return button;
@@ -322,11 +342,20 @@
 
     function syncAdminActiveState() {
         const drawer = document.getElementById('mobile-admin-drawer');
-        if (!drawer) return;
-        drawer.querySelectorAll('.mobile-admin-drawer-item[data-target]').forEach(button => {
-            const original = document.getElementById(button.dataset.target);
-            button.classList.toggle('active', !!original?.classList.contains('active'));
-        });
+        const activeBadge = document.getElementById('mobile-admin-current-tab');
+        let activeLabel = '';
+        if (drawer) {
+            drawer.querySelectorAll('.mobile-admin-drawer-item[data-target]').forEach(button => {
+                const original = document.getElementById(button.dataset.target);
+                const isActive = !!original?.classList.contains('active');
+                button.classList.toggle('active', isActive);
+                if (isActive) activeLabel = button.textContent.trim();
+            });
+        }
+        if (activeBadge) {
+            activeBadge.textContent = activeLabel;
+            activeBadge.hidden = !activeLabel;
+        }
     }
 
     function syncAdminVisibility() {
@@ -353,18 +382,21 @@
 
         const trigger = makeIconButton('mobile-admin-menu-btn', 'Open admin menu', 'menu');
         trigger.classList.add('hidden');
-        trigger.addEventListener('click', () => {
-            if (document.body.classList.contains('orange-mobile-menu-open')) closeMenus();
-            else openMenu(trigger);
-        });
+        const activeTab = document.createElement('span');
+        activeTab.id = 'mobile-admin-current-tab';
+        activeTab.className = 'hidden text-xs font-medium text-zinc-400 truncate';
+        activeTab.hidden = true;
+        nav.insertBefore(activeTab, logoutButton);
         nav.insertBefore(trigger, logoutButton);
 
         const drawer = document.createElement('div');
         drawer.id = 'mobile-admin-drawer';
+        drawer.setAttribute('aria-labelledby', 'mobile-admin-drawer-title');
 
         const header = document.createElement('div');
         header.className = 'mobile-admin-drawer-head';
         const title = document.createElement('div');
+        title.id = 'mobile-admin-drawer-title';
         title.className = 'text-sm font-semibold text-zinc-200';
         title.textContent = `${window.__orangeLastPersonalizationName || 'Orange'} Admin`;
         const closeButton = makeIconButton('mobile-admin-menu-close', 'Close admin menu', 'x');
@@ -380,6 +412,7 @@
         ];
         if (document.documentElement.dataset.orangeMode === 'team') items.splice(2, 0, ['tab-team', 'users']);
         items.push(['tab-gallery', 'image']);
+        if (document.documentElement.dataset.orangeMode === 'team') items.push(['tab-storage', 'hard-drive']);
         adminOriginals = items
             .map(([id, icon]) => [document.getElementById(id), icon])
             .filter(([element]) => !!element);
@@ -397,11 +430,13 @@
         logoutIcon.className = 'w-4 h-4';
         logout.append(logoutIcon, document.createTextNode('Logout'));
         logout.addEventListener('click', () => {
-            logoutButton.click();
             closeMenus();
+            logoutButton.click();
         });
         drawer.appendChild(logout);
         document.body.appendChild(drawer);
+        connectDrawer(trigger, drawer, closeButton, isAdminCompact,
+            () => originalMenu.querySelector('.active') || document.getElementById('login-btn'));
 
         const observer = new MutationObserver(() => {
             syncAdminVisibility();
@@ -419,14 +454,27 @@
         return true;
     }
 
-    injectAdminCompactStyles();
     ensureBackdrop();
     setupGeneratorMenu();
-    setupAdminMenu();
+    if (setupAdminMenu()) injectAdminCompactStyles();
 
-    window.addEventListener('resize', closeMenus);
+    window.addEventListener('resize', () => {
+        if (openDrawer && !openDrawer.fitsViewport()) closeMenus();
+    });
     document.addEventListener('keydown', event => {
-        if (event.key === 'Escape') closeMenus();
+        if (!openDrawer) return;
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            closeMenus();
+            return;
+        }
+        if (event.key !== 'Tab') return;
+        const buttons = openDrawer.drawer.querySelectorAll('button:not(:disabled)');
+        const first = buttons[0];
+        const last = buttons[buttons.length - 1];
+        if (document.activeElement !== (event.shiftKey ? first : last)) return;
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus({ preventScroll: true });
     });
 
     if (window.lucide) lucide.createIcons();

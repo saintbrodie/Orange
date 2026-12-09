@@ -1,5 +1,7 @@
+import copy
 import json
 import os
+import re
 import shutil
 import threading
 
@@ -7,6 +9,12 @@ import threading
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 USER_CONFIG_PATH = os.path.join(PROJECT_ROOT, "workflows", "workflows-config.json")
 DEFAULT_CONFIG_PATH = os.path.join(PROJECT_ROOT, "workflows", "defaults", "workflows-config.json")
+RESERVED_WORKFLOW_FILES = {"workflows-config.json", "personalization.json", "setup-state.json"}
+_PROMPT_TOOL_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def is_reserved_workflow_file(filename: str) -> bool:
+    return os.path.basename(str(filename or "").strip()).lower() in RESERVED_WORKFLOW_FILES
 
 # In-memory cache: invalidated automatically when the file changes on disk.
 _config_cache = None
@@ -71,7 +79,7 @@ def load_config():
     with _config_lock:
         current_mtime = _get_config_mtime_ns()
         if _config_cache is not None and current_mtime == _config_mtime_ns:
-            return _config_cache
+            return copy.deepcopy(_config_cache)
 
         try:
             with open(DEFAULT_CONFIG_PATH, "r", encoding="utf-8") as f:
@@ -91,9 +99,9 @@ def load_config():
             pass
 
         config = _normalize_curated_tool_defaults(config)
-        _config_cache = config
+        _config_cache = copy.deepcopy(config)
         _config_mtime_ns = _get_config_mtime_ns()
-        return _config_cache
+        return copy.deepcopy(_config_cache)
 
 
 def restore_defaults(overwrite=False):
@@ -105,6 +113,15 @@ def restore_defaults(overwrite=False):
         return False
 
     os.makedirs(workflows_dir, exist_ok=True)
+    preserved_admin_key = None
+    if overwrite and os.path.isfile(USER_CONFIG_PATH):
+        try:
+            with open(USER_CONFIG_PATH, "r", encoding="utf-8") as existing_file:
+                existing_key = json.load(existing_file).get("adminKey")
+            if isinstance(existing_key, str) and existing_key and existing_key != "orangeadmin":
+                preserved_admin_key = existing_key
+        except (OSError, json.JSONDecodeError, AttributeError):
+            preserved_admin_key = None
 
     for filename in os.listdir(defaults_dir):
         src = os.path.join(defaults_dir, filename)
@@ -112,6 +129,20 @@ def restore_defaults(overwrite=False):
             dst = os.path.join(workflows_dir, filename)
             if overwrite or not os.path.exists(dst):
                 shutil.copy2(src, dst)
+
+    if preserved_admin_key is not None and os.path.isfile(USER_CONFIG_PATH):
+        try:
+            with open(USER_CONFIG_PATH, "r", encoding="utf-8") as restored_file:
+                restored = json.load(restored_file)
+            if isinstance(restored, dict):
+                restored["adminKey"] = preserved_admin_key
+                with open(USER_CONFIG_PATH, "w", encoding="utf-8") as restored_file:
+                    json.dump(restored, restored_file, indent=2)
+                    restored_file.write("\n")
+                if os.name != "nt":
+                    os.chmod(USER_CONFIG_PATH, 0o600)
+        except (OSError, json.JSONDecodeError):
+            pass
 
     defaults_prompts_dir = os.path.join(defaults_dir, "prompts")
     workflows_prompts_dir = os.path.join(workflows_dir, "prompts")
@@ -135,6 +166,8 @@ def get_system_prompt(tool_id: str = None) -> str:
         tool_id = None
 
     if tool_id:
+        if not _PROMPT_TOOL_ID_RE.fullmatch(str(tool_id)):
+            raise ValueError("Invalid tool ID format")
         active_tool_path = os.path.join(PROJECT_ROOT, "workflows", "prompts", f"{tool_id}.txt")
         if os.path.exists(active_tool_path):
             with open(active_tool_path, "r", encoding="utf-8") as f:
@@ -193,6 +226,8 @@ def save_config(config_data):
                 f.write("\n")
                 f.flush()
                 os.fsync(f.fileno())
+            if os.name != "nt":
+                os.chmod(tmp_path, 0o600)
             os.replace(tmp_path, USER_CONFIG_PATH)
         finally:
             if os.path.exists(tmp_path):
@@ -201,7 +236,7 @@ def save_config(config_data):
                 except OSError:
                     pass
 
-        _config_cache = config_data
+        _config_cache = copy.deepcopy(config_data)
         _config_mtime_ns = _get_config_mtime_ns()
 
     for warning in validation["warnings"]:

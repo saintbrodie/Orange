@@ -1,6 +1,7 @@
 import asyncio
 from contextlib import ExitStack
 from io import BytesIO
+import json
 from pathlib import Path
 import secrets
 import tempfile
@@ -11,12 +12,12 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi import HTTPException
-from PIL import Image
+from PIL import Image, PngImagePlugin
 from sse_starlette.sse import AppStatus
 
 from app.api import generation_v2, media_providers, outputs, status, workflows
 from app.api import team as team_api
-from app.core import access, budgets, database, media_jobs, team
+from app.core import access, budgets, comfy_archive, database, history_privacy, media_jobs, team
 from app.core.media_aggregators import raster_result
 from app.core.media_providers import Media, ProviderResult
 from app.main import app
@@ -64,6 +65,7 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("HttpOnly", response.headers["set-cookie"])
         self.assertIn("Secure", response.headers["set-cookie"])
         self.assertIn("__Host-orange_team", response.headers["set-cookie"])
+        return response
 
     async def add_user(self, owner, client, handle, role="member"):
         invitation = await owner.post("/api/team/invitations", json={"role": role, "expires": self.invite_expiry})
@@ -71,6 +73,7 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
         token = invitation.json()["token"]
         response = await client.post("/api/team/accept-invitation", json={"token": token, "password": PASSWORD, "handle": handle})
         self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["role"], role)
         return (await client.get("/api/team/session")).json()["user"]["id"]
 
     async def test_invites_roles_logout_and_disablement(self):
@@ -330,7 +333,8 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
             member_path = f"{create}/{member_id}"
             self.assertEqual(created.json(), {"id": member_id, "handle": "new.member", "role": "member"})
             self.assertEqual((await operator.post(create, json=credentials)).status_code, 409)
-            await self.login(member, "new.member")
+            signed_in = await self.login(member, "new.member")
+            self.assertEqual(signed_in.json()["role"], "member")
             self.assertEqual((await member.post(create, json=credentials)).status_code, 403)
             self.assertEqual((await member.delete(member_path)).status_code, 403)
 
@@ -382,13 +386,13 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
     async def test_comfy_job_history_and_status_are_member_scoped(self):
         backend_url = "http://comfy.example"
         backend = AsyncMock()
-        backend.get.return_value = httpx.Response(200, json={"comfy-id": {"outputs": {"1": {"images": [{"filename": "result.png"}]}}}})
+        workflow = {"1": {"class_type": "SaveImage", "inputs": {"filename_prefix": "configured-prefix"}}}
         for name, value in {
-            "get_base_workflow": {}, "get_best_backend": backend_url, "get_backend_client": backend,
-            "get_comfy_servers": [], "backend_inventory": {}, "resolve_models": {"workflow": {}, "models": [], "errors": []},
-            "submit_prompt": {"prompt_id": "comfy-id"},
+            "get_base_workflow": workflow, "get_best_backend": backend_url, "get_backend_client": backend,
+            "get_comfy_servers": [], "backend_inventory": {}, "resolve_models": {"workflow": workflow, "models": [], "errors": []},
         }.items():
             self.patch(patch.object(generation_v2, name, return_value=value))
+        submit = self.patch(patch.object(generation_v2, "submit_prompt", return_value={"prompt_id": "comfy-id"}))
         self.patch(patch.object(outputs, "get_backend_client", return_value=backend))
         self.patch(patch.object(status, "get_backend_client", return_value=backend))
 
@@ -398,21 +402,59 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
             bob_id = await self.add_user(owner, bob, "bob")
             operator_id = await self.add_user(owner, operator, "staff", "operator")
             with patch("app.main.emit_terminal_event") as terminal_event:
-                generated = await alice.post("/api/generate", data={"tool_id": "comfy"})
+                generated = await alice.post("/api/generate", data={"tool_id": "comfy", "prompt": "Original prompt"})
             terminal_event.assert_any_call("generation", "queued", "alice queued a generation")
             self.assertEqual(generated.status_code, 200, generated.text)
             job_id = generated.json()["prompt_id"]
             self.assertNotEqual(job_id, "comfy-id")
+            output_folder = f"Orange/{job_id}"
+            submitted = submit.await_args.args[2]["prompt"]
+            self.assertEqual(submitted["1"]["inputs"]["filename_prefix"], f"{output_folder}/output-0")
+            backend.get.return_value = httpx.Response(200, json={"comfy-id": {"outputs": {"1": {"images": [
+                {"filename": "unscoped.png"}, {"filename": "result.png", "subfolder": output_folder},
+            ]}}}})
             self.assertEqual(database.get_generation_record("comfy-id")["user_id"], alice_id)
             params = {"prompt_id": job_id, "client_id": "ignored"}
             self.assertIn('"completed"', (await alice.get("/api/status", params=params)).text)
-            self.assertEqual((await alice.get("/api/outputs", params=params)).json()["count"], 1)
+            backend.get.assert_awaited_once_with(f"{backend_url}/history/comfy-id", timeout=5.0)
+            backend.get.reset_mock()
+            backend.get.return_value = httpx.Response(200, json={})
+            self.assertIn('"completed"', (await alice.get("/api/status", params=params)).text)
+            outputs_list = (await alice.get("/api/outputs", params=params)).json()
+            self.assertEqual([(item["index"], item["filename"]) for item in outputs_list["items"]], [(0, "result.png")])
+            backend.get.assert_not_awaited()
             history = (await alice.get("/api/team/generations")).json()["jobs"]
             self.assertEqual([(item["id"], item["status"]) for item in history], [(job_id, "completed")])
+            settings_url = f"/api/team/generations/{job_id}/settings"
+            thumbnail_url = f"/api/team/generations/{job_id}/thumbnail"
+            self.assertEqual((await alice.get(settings_url)).json()["prompt"], "Original prompt")
             for other in (bob, owner, operator):
                 self.assertEqual((await other.get("/api/status", params=params)).status_code, 404)
                 self.assertEqual((await other.get("/api/outputs", params=params)).status_code, 404)
                 self.assertEqual((await other.get("/api/team/generations")).json()["jobs"], [])
+                self.assertEqual((await other.get(settings_url)).status_code, 404)
+                self.assertEqual((await other.get(thumbnail_url)).status_code, 404)
+
+            png = BytesIO()
+            Image.new("RGB", (512, 256), "orange").save(png, "PNG")
+            png_response = httpx.Response(200, content=png.getvalue(), headers={"content-type": "image/png"})
+            backend.get.side_effect = lambda url, **_: png_response if url.endswith("/view") else httpx.Response(200, json={})
+            thumbnail = await alice.get(thumbnail_url)
+            self.assertEqual(thumbnail.status_code, 200, thumbnail.text if thumbnail.is_error else "")
+            self.assertEqual(thumbnail.headers["content-type"], "image/webp")
+            with Image.open(BytesIO(thumbnail.content)) as image:
+                self.assertEqual(image.size, (256, 128))
+            backend.get.assert_awaited_once_with(f"{backend_url}/view", params={
+                "filename": "result.png", "subfolder": output_folder, "type": "output",
+            }, timeout=30.0)
+            result = await alice.get("/api/media", params=params)
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.headers["content-type"], "image/png")
+            self.assertEqual((await bob.get("/api/media", params=params)).status_code, 404)
+
+            with access.job_db() as connection:
+                connection.execute("UPDATE generation_access SET settings=NULL WHERE id=?", (job_id,))
+            self.assertEqual((await alice.get(settings_url)).json(), {"prompt": "Original prompt", "legacy": True})
 
             profile_url = f"/api/team/users/{alice_id}"
             budget_url = f"/api/team/budgets/members/{alice_id}"
@@ -440,6 +482,191 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await operator.get(f"/api/team/users/{operator_id}")).status_code, 200)
             self.assertEqual((await alice.get(profile_url)).status_code, 403)
             self.assertEqual((await bob.get(profile_url)).status_code, 403)
+
+    async def test_completed_comfy_job_missing_history_reports_lost_output_link(self):
+        async with self.client() as owner:
+            await self.login(owner)
+            with access.job_db() as connection:
+                access.insert_owned_generation(connection, "old-job", self.owner_id, "comfy", "comfyui", "image")
+                connection.execute("UPDATE generation_access SET status='completed' WHERE id='old-job'")
+            access.attach_comfy_generation("old-job", "old-prompt", "http://comfy.example")
+            backend = AsyncMock()
+            backend.get.return_value = httpx.Response(200, json={})
+            with patch.object(outputs, "get_backend_client", return_value=backend):
+                response = await owner.get("/api/media", params={"prompt_id": "old-job"})
+            self.assertEqual(response.status_code, 404)
+            self.assertIn("no longer has the record", response.json()["detail"])
+
+    async def test_individual_generation_deletion_is_granted_and_owner_scoped(self):
+        archive_dir = media_jobs.OUTPUT_DIR / "comfy-archive"
+        self.patch(patch.object(comfy_archive, "ARCHIVE_DIR", archive_dir))
+        async with self.client() as owner, self.client() as operator, self.client() as member:
+            await self.login(owner)
+            operator_id = await self.add_user(owner, operator, "manager", "operator")
+            member_id = await self.add_user(owner, member, "artist")
+            with access.job_db() as connection:
+                for job_id, account_id in (("delete-me", member_id), ("keep-me", member_id), ("other", self.owner_id)):
+                    access.insert_owned_generation(connection, job_id, account_id, "comfy", "comfyui", "image",
+                                                   settings={"prompt": "private details"})
+                    connection.execute("UPDATE generation_access SET status='completed' WHERE id=?", (job_id,))
+            for job_id, account_id in (("delete-me", member_id), ("keep-me", member_id), ("other", self.owner_id)):
+                access.attach_comfy_generation(job_id, f"prompt-{job_id}", "http://comfy.example")
+                database.log_usage("127.0.0.1", "comfy", "private details", prompt_id=f"prompt-{job_id}", user_id=account_id)
+                saved = archive_dir / job_id / "0"
+                saved.parent.mkdir(parents=True)
+                saved.write_bytes(b"orange-owned file")
+
+            def permission_url(user_id):
+                return f"/api/team/users/{user_id}/generation-deletion"
+
+            history_url = "/api/team/generations"
+            delete_url = f"{history_url}/delete-me"
+            enabled = {"enabled": True}
+            self.assertFalse((await member.get(history_url, params={"page": 1})).json()["can_delete_generations"])
+            self.assertEqual((await member.delete(delete_url)).status_code, 403)
+            self.assertEqual((await member.put(permission_url(member_id), json=enabled)).status_code, 403)
+            self.assertEqual((await operator.put(permission_url(self.owner_id), json=enabled)).status_code, 403)
+            self.assertEqual((await operator.put(permission_url(operator_id), json=enabled)).status_code, 403)
+            denied_profile = (await operator.get(f"/api/team/users/{operator_id}")).json()
+            self.assertEqual(denied_profile["generation_deletion"], {"enabled": False, "can_manage": False})
+
+            self.assertEqual((await operator.put(permission_url(member_id), json=enabled)).json(), enabled)
+            self.assertTrue((await member.get(history_url, params={"page": 1})).json()["can_delete_generations"])
+            member_profile = (await owner.get(f"/api/team/users/{member_id}")).json()
+            self.assertEqual(member_profile["generation_deletion"], {"enabled": True, "can_manage": True})
+            self.assertEqual((await member.delete(f"{history_url}/other")).status_code, 404)
+            self.assertEqual((await member.delete(delete_url)).json(), {"cleanup_pending": False})
+            self.assertEqual((await member.get(f"{delete_url}/settings")).status_code, 404)
+            self.assertFalse((archive_dir / "delete-me" / "0").exists())
+            self.assertIsNone(database.get_generation_record("prompt-delete-me"))
+            self.assertEqual([job["id"] for job in (await member.get(history_url)).json()["jobs"]], ["keep-me"])
+            for job_id in ("keep-me", "other"):
+                self.assertTrue((archive_dir / job_id / "0").exists())
+                self.assertIsNotNone(database.get_generation_record(f"prompt-{job_id}"))
+
+            revoked = await owner.put(permission_url(member_id), json={"enabled": False})
+            self.assertEqual(revoked.json(), {"enabled": False})
+            self.assertEqual((await member.delete(f"{history_url}/keep-me")).status_code, 403)
+            self.assertEqual((await owner.put(permission_url(self.owner_id), json=enabled)).status_code, 200)
+            self.assertTrue((await owner.get("/api/team/gallery/generations")).json()["can_delete_generations"])
+
+    async def test_comfy_archive_works_offline_and_respects_storage_and_history_privacy(self):
+        backend_url = "http://comfy.example"
+        archive_dir = media_jobs.OUTPUT_DIR / "comfy-archive"
+        self.patch(patch.object(comfy_archive, "ARCHIVE_DIR", archive_dir))
+        self.patch(patch.object(comfy_archive, "get_comfy_servers", return_value=[{"url": backend_url}]))
+        self.patch(patch.object(comfy_archive, "metadata_scrubbing_enabled", return_value=True))
+        png = BytesIO()
+        metadata = PngImagePlugin.PngInfo()
+        metadata.add_text("prompt", "private metadata")
+        Image.new("RGB", (12, 8), "orange").save(png, "PNG", pnginfo=metadata)
+
+        def upstream(request):
+            if request.url.path.startswith("/history/"):
+                prompt_id = request.url.path.rsplit("/", 1)[1]
+                job_id = "archive-job" if prompt_id == "prompt-id" else "reference-job"
+                return httpx.Response(200, json={prompt_id: {"status": {"completed": True}, "outputs": {
+                    "1": {"images": [{"filename": "result.png", "subfolder": f"Orange/{job_id}"}]},
+                    "2": {"text": ["Generated text"]},
+                }}})
+            self.assertEqual(request.url.path, "/view")
+            return httpx.Response(200, content=png.getvalue(), headers={"content-type": "image/png"})
+
+        async with self.client() as owner, self.client() as member:
+            await self.login(owner)
+            member_id = await self.add_user(owner, member, "archive-member")
+            self.assertEqual((await member.get("/api/team/storage")).status_code, 403)
+            self.assertEqual((await member.put("/api/team/storage/backend", json={"url": backend_url, "save": False})).status_code, 403)
+            with access.job_db() as connection:
+                access.insert_owned_generation(connection, "archive-job", member_id, "comfy", "comfyui", "image")
+            access.attach_comfy_generation("archive-job", "prompt-id", backend_url)
+            async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+                with patch.object(comfy_archive, "get_backend_client", return_value=client):
+                    await comfy_archive.archive_one(comfy_archive._due_jobs()[0])
+            self.assertEqual(comfy_archive._due_jobs(), [])
+
+            unavailable = AsyncMock(side_effect=AssertionError("An offline archive must not contact ComfyUI"))
+            with patch.object(outputs, "get_backend_client", unavailable), patch.object(status, "get_backend_client", unavailable):
+                params = {"prompt_id": "archive-job"}
+                media = await member.get("/api/media", params=params)
+                self.assertEqual(media.status_code, 200)
+                self.assertNotIn(b"private metadata", media.content)
+                self.assertEqual((await owner.get("/api/media", params=params)).status_code, 404)
+                self.assertEqual((await owner.get("/api/team/gallery/thumbnail", params=params)).status_code, 200)
+                thumbnail = await member.get("/api/team/generations/archive-job/thumbnail")
+                self.assertEqual(thumbnail.headers["content-type"], "image/webp")
+                text = await member.get("/api/media", params={**params, "type": "text"})
+                self.assertEqual(text.json(), {"text": "Generated text"})
+                self.assertIn('"completed"', (await member.get("/api/status", params={**params, "client_id": "ignored"})).text)
+
+            path = archive_dir / "archive-job" / "0"
+            storage = (await owner.get("/api/team/storage")).json()
+            self.assertEqual(storage["comfy_bytes"], path.stat().st_size)
+            self.assertTrue(storage["backends"][0]["save"])
+            changed = await owner.put("/api/team/storage/backend", json={"url": backend_url, "save": False})
+            self.assertEqual(changed.json(), {"saved": False})
+            with access.job_db() as connection:
+                access.insert_owned_generation(connection, "reference-job", member_id, "comfy", "comfyui", "image")
+            access.attach_comfy_generation("reference-job", "reference-prompt", backend_url)
+
+            def history_only(request):
+                self.assertEqual(request.url.path, "/history/reference-prompt")
+                return upstream(request)
+
+            async with httpx.AsyncClient(transport=httpx.MockTransport(history_only)) as client:
+                with patch.object(comfy_archive, "get_backend_client", return_value=client):
+                    row, = comfy_archive._due_jobs()
+                    self.assertEqual(row["id"], "reference-job")
+                    await comfy_archive.archive_one(row)
+            self.assertEqual(comfy_archive._due_jobs(), [])
+            self.assertTrue(path.exists())
+            self.assertFalse((archive_dir / "reference-job").exists())
+            completed = await member.get("/api/team/generations", params={"page": 1, "status": "completed"})
+            self.assertEqual({job["id"] for job in completed.json()["jobs"]}, {"archive-job", "reference-job"})
+            await owner.put("/api/team/storage/backend", json={"url": backend_url, "save": True})
+            self.assertEqual((await member.put("/api/team/history/preferences", json={"enabled": False})).status_code, 403)
+            await owner.put("/api/team/history/preferences", json={"enabled": False})
+            with access.job_db() as connection:
+                access.insert_owned_generation(connection, "private-job", self.owner_id, "comfy", "comfyui", "image")
+            access.attach_comfy_generation("private-job", "private-prompt", backend_url)
+            self.assertEqual([row["id"] for row in comfy_archive._due_jobs()], ["reference-job"])
+            self.assertEqual((await member.delete("/api/team/history")).status_code, 403)
+            await owner.put(f"/api/team/users/{member_id}/generation-deletion", json={"enabled": True})
+            cleared = await member.delete("/api/team/history")
+            self.assertEqual(cleared.json(), {"cleared": 2, "cleanup_pending": 0})
+            self.assertFalse(path.exists())
+            self.assertEqual((await member.get("/api/media", params={"prompt_id": "archive-job"})).status_code, 404)
+
+    async def test_personal_history_pages_and_filters_two_thousand_jobs(self):
+        async with self.client() as owner, self.client() as member:
+            await self.login(owner)
+            member_id = await self.add_user(owner, member, "history-user")
+            with access.job_db() as connection:
+                connection.executemany("""INSERT INTO generation_access
+                    (id, guest_digest, tool_id, provider, owner_id, created, output_type, status)
+                    VALUES (?, '', ?, 'comfyui', ?, ?, ?, ?)""", (
+                    (f"job-{index}", "comfy" if index % 2 else "old-tool", member_id,
+                     1700000000 + index, "image" if index % 2 else "video",
+                     "completed" if index % 2 else "submission_failed")
+                    for index in range(2000)
+                ))
+                access.insert_owned_generation(connection, "owner-job", self.owner_id, "owner-tool", "comfyui", "image")
+            endpoint = "/api/team/generations"
+            response = await member.get(endpoint, params={"page": 1})
+            self.assertEqual(response.status_code, 200, response.text)
+            result = response.json()
+            self.assertEqual(result["total"], 2000)
+            self.assertEqual(len(result["jobs"]), 24)
+            self.assertEqual(result["jobs"][0]["id"], "job-1999")
+            self.assertEqual({tool["id"] for tool in result["tools"]}, {"comfy", "old-tool"})
+            last = (await member.get(endpoint, params={"page": 999})).json()
+            self.assertEqual((last["page"], len(last["jobs"]), last["jobs"][-1]["id"]), (84, 8, "job-0"))
+            filtered = (await member.get(endpoint, params={
+                "page": 1, "tool": "comfy", "output_type": "image", "status": "completed", "order": "oldest", "page_size": 12,
+            })).json()
+            self.assertEqual((filtered["total"], len(filtered["jobs"]), filtered["jobs"][0]["id"]), (1000, 12, "job-1"))
+            self.assertEqual((await member.get(endpoint, params={"page": 1, "period": "week"})).json()["total"], 0)
+            self.assertEqual(len((await member.get(endpoint)).json()["jobs"]), 100)
 
     async def test_activity_and_gallery_respect_staff_visibility_and_leave_personal_outputs_private(self):
         async with self.client() as owner, self.client() as operator, self.client() as member:
@@ -470,20 +697,101 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual({job["id"] for job in jobs}, {"staff-image", "alice-image"})
             jobs = (await operator.get(activity, params={"query": "ALI"})).json()["jobs"]
             self.assertEqual({job["id"] for job in jobs}, {"alice-image", "alice-video"})
+            generations = f"{gallery}/generations"
+            self.assertEqual((await member.get(generations)).status_code, 403)
+            self.assertEqual((await member.get(f"{gallery}/thumbnail", params=image_params)).status_code, 403)
+            self.assertEqual((await operator.get(f"{gallery}/thumbnail", params={"prompt_id": "owner-image"})).status_code, 404)
+            self.assertEqual((await operator.get(generations, params={"person": self.owner_id})).json()["total"], 0)
+            overview = (await operator.get(generations)).json()
+            self.assertEqual({person["handle"] for person in overview["people"]}, {"alice", "staff"})
+            self.assertEqual({job["id"] for job in overview["jobs"]}, {"staff-image", "alice-image", "alice-video"})
+            self.assertEqual({person["handle"] for person in (await owner.get(generations)).json()["people"]},
+                             {"alice", "owner", "staff"})
+
+            now = int(time.time())
+            with access.job_db() as connection:
+                for job_id, created, status_value, purge_at in (
+                    ("alice-older", now - 300, "completed", None),
+                    ("alice-outside-period", now - 40 * 86400, "completed", None),
+                    ("alice-opted-out", now - 500, "completed", now + 3600),
+                    ("alice-failed", now - 400, "submission_failed", None),
+                ):
+                    access.insert_owned_generation(connection, job_id, member_id, "comfy", "comfyui", "image")
+                    connection.execute("UPDATE generation_access SET created=?, status=?, purge_at=? WHERE id=?",
+                                       (created, status_value, purge_at, job_id))
+            filters = {"person": member_id, "tool": "comfy", "output_type": "image", "status": "completed",
+                       "period": "week", "order": "oldest", "page_size": 1}
+            first = (await operator.get(generations, params=filters)).json()
+            self.assertEqual((first["total"], first["jobs"][0]["id"], first["jobs"][0]["handle"]), (2, "alice-older", "alice"))
+            second = (await operator.get(generations, params={**filters, "page": 2})).json()
+            self.assertEqual((second["page"], second["jobs"][0]["id"]), (2, "alice-image"))
+            failed = (await operator.get(generations, params={**filters, "status": "failed"})).json()
+            self.assertEqual([job["id"] for job in failed["jobs"]], ["alice-failed"])
             png = BytesIO()
             Image.new("RGB", (4, 4), "orange").save(png, "PNG")
             backend = AsyncMock()
             backend.get.side_effect = [
-                httpx.Response(200, json={"alice-image": {"outputs": {"1": {"images": [{"filename": "result.png"}]}}}}),
-                httpx.Response(200, json={"alice-image": {"outputs": {"1": {"images": [{"filename": "result.png"}]}}}}),
+                httpx.Response(200, json={"alice-image": {"outputs": {"1": {"images": [
+                    {"filename": "result.png", "subfolder": "Orange/alice-image"},
+                ]}}}}),
                 httpx.Response(200, content=png.getvalue(), headers={"content-type": "image/png"}),
+                httpx.Response(200, content=png.getvalue(), headers={"content-type": "image/png"}),
+                httpx.Response(404),
             ]
             with patch.object(outputs, "get_backend_client", return_value=backend):
                 listing = await operator.get(f"{gallery}/outputs", params=image_params)
                 self.assertEqual(listing.json()["count"], 1)
+                thumbnail = await operator.get(f"{gallery}/thumbnail", params=image_params)
+                self.assertEqual((thumbnail.status_code, thumbnail.headers["content-type"]), (200, "image/webp"))
                 image = await operator.get(f"{gallery}/output", params=image_params)
                 self.assertEqual(image.status_code, 200)
                 self.assertEqual(image.headers["content-type"], "image/png")
+                missing = await operator.get(f"{gallery}/output", params=image_params)
+                self.assertEqual(missing.status_code, 404)
+                self.assertIn("output file is missing", missing.json()["detail"])
+                self.assertEqual([call.args[0].rsplit("/", 1)[1] for call in backend.get.await_args_list],
+                                 ["alice-image", "view", "view", "view"])
+
+    async def test_activity_combines_linked_generation_and_usage_records(self):
+        async with self.client() as owner, self.client() as operator, self.client() as member:
+            await self.login(owner)
+            await self.add_user(owner, operator, "staff", "operator")
+            member_id = await self.add_user(owner, member, "alice")
+            with access.job_db() as connection:
+                for job_id in ("completed-job", "failed-job", "pending-job"):
+                    access.insert_owned_generation(connection, job_id, member_id, "comfy", "comfyui", "image")
+                connection.execute("UPDATE generation_access SET status='completed', prompt_id='backend-id' WHERE id='completed-job'")
+                connection.execute("UPDATE generation_access SET status='submission_unconfirmed' WHERE id='failed-job'")
+                connection.execute("UPDATE generation_access SET created=1000 WHERE id='pending-job'")
+            database.log_usage("127.0.0.1", "comfy", prompt_id="backend-id", user_id=member_id)
+            database.log_usage("127.0.0.1", "comfy", prompt_id="backend-id", user_id=member_id, status="completed")
+            database.log_usage("127.0.0.1", "comfy", user_id=member_id, generation_id="failed-job", status="submission_failed")
+            database.log_usage("127.0.0.1", "older-tool", status="completed")
+            with database._connect() as connection:
+                connection.execute("UPDATE usage SET model='example-model' WHERE id=(SELECT MAX(id) FROM usage WHERE prompt_id='backend-id')")
+                connection.execute("UPDATE usage SET timestamp='2000-01-01 00:00:00' WHERE tool_id='older-tool'")
+
+            endpoint = "/api/team/activity"
+            response = await owner.get(endpoint)
+            self.assertEqual(response.status_code, 200, response.text)
+            jobs = response.json()["jobs"]
+            self.assertEqual(len(jobs), 4)
+            by_id = {job["id"]: job for job in jobs}
+            self.assertEqual(by_id["completed-job"]["model"], "example-model")
+            self.assertEqual(by_id["failed-job"]["status"], "submission_unconfirmed")
+            self.assertIsNotNone(by_id["failed-job"]["log_id"])
+            self.assertIsNone(by_id["pending-job"]["log_id"])
+            self.assertEqual(by_id[None]["tool_id"], "older-tool")
+            self.assertIsNone(by_id[None]["handle"])
+
+            today = (await owner.get(endpoint, params={"period": "today", "query": "ALI"})).json()["jobs"]
+            self.assertEqual({job["id"] for job in today}, {"completed-job", "failed-job"})
+            scoped = (await operator.get(endpoint)).json()["jobs"]
+            self.assertEqual({job["id"] for job in scoped}, {"completed-job", "failed-job", "pending-job"})
+            self.assertEqual((await owner.get(endpoint, params={"period": "unknown"})).status_code, 400)
+            summary = (await owner.get("/api/admin/usage", params={"summary_only": True})).json()
+            self.assertEqual(summary["logs"], [])
+            self.assertEqual(summary["total"], 3)
 
     async def test_team_lan_http_sign_in_requires_opt_in_and_a_private_connection(self):
         self.patch(patch.object(access, "_machine_hostnames", return_value={"team.example"}))
@@ -557,8 +865,103 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(settled["blocked"], 2)
             self.assertEqual(database.get_generation_record(job_id)["user_id"], member_id)
             self.assertEqual((await member.get(f"/api/output?prompt_id={job_id}")).status_code, 200)
+            settings = await member.get(f"/api/team/generations/{job_id}/settings")
+            self.assertEqual(settings.json(), {"prompt": "private text", "model": "image", "aspect_ratio": "1:1", "resolution": "1k",
+                                               "duration": None, "had_image": False, "had_image2": False})
+            self.assertEqual((await member.get(f"/api/team/generations/{job_id}/thumbnail")).status_code, 200)
             self.assertEqual((await operator.get(f"/api/media?prompt_id={job_id}")).status_code, 404)
             self.assertEqual((await operator.post(f"/api/jobs/{job_id}/retry-download")).status_code, 404)
+
+    async def test_history_opt_out_expires_results_and_clear_preserves_only_billing(self):
+        self.patch(patch.object(media_providers, "validate_api_tool", return_value=SimpleNamespace(
+            id="image", output="image", prompt_limit=1000,
+        )))
+        self.patch(patch.object(media_providers.config, "ready", return_value=True))
+        self.patch(patch.object(media_jobs, "credential", return_value="test-key"))
+        self.patch(patch.object(media_jobs.job_manager, "slots", asyncio.Semaphore(2)))
+        schedule = self.patch(patch.object(media_jobs.job_manager, "_schedule"))
+        png = BytesIO()
+        Image.new("RGB", (4, 4), "orange").save(png, "PNG")
+        adapter = SimpleNamespace(managed_jobs=True, submit=AsyncMock(return_value=ProviderResult(
+            media=[Media(png.getvalue(), "image/png")], reported_cost_micros=100_000,
+        )))
+        self.patch(patch.dict(media_jobs.ADAPTERS, {"openai": adapter}))
+        budgets.set_workspace_limit(self.owner_id, 1_000_000)
+        budgets.set_tool_price(self.owner_id, CLOUD_TOOL, 200_000)
+
+        async with self.client() as owner, self.client() as member, self.client() as anonymous:
+            await self.login(owner)
+            member_id = await self.add_user(owner, member, "privacy-member")
+            preferences = "/api/team/history/preferences"
+            generations = "/api/team/generations"
+            self.assertEqual((await anonymous.delete("/api/team/history")).status_code, 401)
+            self.assertEqual((await member.get(preferences)).status_code, 403)
+            self.assertEqual((await member.put(preferences, json={"enabled": False})).status_code, 403)
+            self.assertTrue((await owner.get(preferences)).json()["enabled"])
+
+            async def generate(client, prompt):
+                response = await client.post("/api/generate", data={"tool_id": "cloud", "prompt": prompt})
+                self.assertEqual(response.status_code, 200, response.text)
+                job_id = response.json()["prompt_id"]
+                await media_jobs.job_manager._execute(media_jobs.get_job(job_id), schedule.call_args.args[1])
+                return job_id
+
+            with access.job_db() as connection:
+                connection.execute("UPDATE team_users SET save_history=0 WHERE id=?", (member_id,))
+            member_saved = await generate(member, "member always saves")
+            with access.job_db() as connection:
+                row = connection.execute("SELECT settings,purge_at FROM generation_access WHERE id=?", (member_saved,)).fetchone()
+                self.assertIsNotNone(row["settings"])
+                self.assertIsNone(row["purge_at"])
+            self.assertEqual((await member.delete("/api/team/history")).status_code, 403)
+            await owner.put(f"/api/team/users/{member_id}/generation-deletion", json={"enabled": True})
+            member_cleared = await member.delete("/api/team/history")
+            self.assertEqual(member_cleared.json(), {"cleared": 1, "cleanup_pending": 0})
+            self.assertIsNone(media_jobs.get_job(member_saved))
+            self.assertEqual((await member.get("/api/team/spend")).json()["own"]["reported_micros"], 100_000)
+
+            saved = await generate(owner, "saved details")
+            self.assertFalse((await owner.put(preferences, json={"enabled": False})).json()["enabled"])
+            temporary = await generate(owner, "opted out details")
+            self.assertIsNone(database.get_generation_record(temporary))
+            self.assertEqual((await owner.get(f"{generations}/{temporary}/settings")).json(), {"legacy": True})
+            self.assertEqual((await owner.get("/api/media", params={"prompt_id": temporary})).status_code, 200)
+            self.assertEqual([job["id"] for job in (await owner.get(generations)).json()["jobs"]], [saved])
+            self.assertNotIn(temporary, (await owner.get("/api/team/activity", params={"images": True})).text)
+            with access.job_db() as connection:
+                row = connection.execute("SELECT settings,purge_at FROM generation_access WHERE id=?", (temporary,)).fetchone()
+                self.assertIsNone(row["settings"])
+                self.assertGreater(row["purge_at"], time.time())
+                connection.execute("UPDATE generation_access SET purge_at=? WHERE id=?", (int(time.time()) - 1, temporary))
+                access.insert_owned_generation(connection, "other-member-job", member_id, "comfy", "comfyui", "image")
+            temporary_path = media_jobs.output_path(json.loads(media_jobs.get_job(temporary)["outputs"])[0]["filename"])
+            self.assertEqual((await owner.get("/api/media", params={"prompt_id": temporary})).status_code, 404)
+            history_privacy.sweep()
+            self.assertFalse(temporary_path.exists())
+
+            saved_path = media_jobs.output_path(json.loads(media_jobs.get_job(saved)["outputs"])[0]["filename"])
+            cleared = await owner.delete("/api/team/history")
+            self.assertEqual(cleared.json(), {"cleared": 1, "cleanup_pending": 0})
+            self.assertFalse(saved_path.exists())
+            self.assertIsNone(media_jobs.get_job(saved))
+            self.assertIsNone(database.get_generation_record(saved))
+            self.assertFalse((await owner.get(preferences)).json()["enabled"])
+            self.assertEqual((await owner.get(generations)).json()["jobs"], [])
+            self.assertEqual((await owner.get(f"{generations}/{saved}/settings")).status_code, 404)
+            self.assertEqual((await member.get(generations)).json()["jobs"][0]["id"], "other-member-job")
+            self.assertEqual((await owner.get("/api/team/spend")).json()["own"]["reported_micros"], 200_000)
+            with access.job_db() as connection:
+                self.assertIsNone(connection.execute("SELECT owner_id FROM generation_access WHERE id=?", (saved,)).fetchone()[0])
+
+            queued = await owner.post("/api/generate", data={"tool_id": "cloud", "prompt": "clear during delivery"})
+            self.assertEqual(queued.status_code, 200, queued.text)
+            active = queued.json()["prompt_id"]
+            self.assertEqual((await owner.delete("/api/team/history")).json()["cleanup_pending"], 1)
+            await media_jobs.job_manager._execute(media_jobs.get_job(active), schedule.call_args.args[1])
+            self.assertEqual((await owner.get("/api/media", params={"prompt_id": active})).status_code, 404)
+            history_privacy.sweep()
+            self.assertIsNone(media_jobs.get_job(active))
+            self.assertEqual((await owner.get("/api/team/spend")).json()["own"]["reported_micros"], 300_000)
 
     async def test_ledger_serializes_workspace_reservations_and_recovers_unqueued(self):
         invite = team.invite(self.owner_id, "member", self.invite_expiry)
@@ -591,6 +994,29 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
         report = budgets.report({"id": self.owner_id, "role": "owner"}, [])
         self.assertEqual(report["workspace"]["estimated_micros"], 300_000)
         self.assertEqual(report["workspace"]["remaining_micros"], 200_000)
+
+    async def test_operator_spend_hides_owners_and_other_operators_and_remove_user_purges_history(self):
+        async with self.client() as owner, self.client() as op1, self.client() as op2, self.client() as member:
+            await self.login(owner)
+            op1_id = await self.add_user(owner, op1, "op-one", "operator")
+            op2_id = await self.add_user(owner, op2, "op-two", "operator")
+            member_id = await self.add_user(owner, member, "del-member")
+            budgets.set_workspace_limit(self.owner_id, 5_000_000)
+            budgets.set_member_limit(self.owner_id, member_id, 1_000_000)
+
+            op_spend = (await op1.get("/api/team/spend")).json()
+            member_ids = {item["id"] for item in op_spend["members"]}
+            self.assertEqual(member_ids, {op1_id, member_id})
+            self.assertNotIn(self.owner_id, member_ids)
+            self.assertNotIn(op2_id, member_ids)
+
+            with access.job_db() as connection:
+                access.insert_owned_generation(connection, "member-gen", member_id, "comfy", "comfyui", "image",
+                                               settings={"prompt": "secret"})
+            team.remove_user(self.owner_id, member_id)
+            with access.job_db() as connection:
+                self.assertIsNone(connection.execute("SELECT 1 FROM generation_access WHERE id='member-gen'").fetchone())
+                self.assertIsNone(connection.execute("SELECT 1 FROM team_member_budgets WHERE user_id=?", (member_id,)).fetchone())
 
     async def test_open_status_stream_stops_when_the_session_is_revoked(self):
         token = team.login("owner", PASSWORD)

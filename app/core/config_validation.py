@@ -28,10 +28,23 @@ def _accepts_image(tool):
 
 
 def _is_http_url(value: Any) -> bool:
-    if not isinstance(value, str) or not value.strip():
+    if not isinstance(value, str):
         return False
-    parsed = urlparse(value.strip())
-    return parsed.scheme in {"http", "https"} and bool(parsed.hostname)
+    raw = value.strip()
+    if not raw or any(ord(ch) <= 32 for ch in raw):
+        return False
+    try:
+        parsed = urlparse(raw)
+    except ValueError:
+        return False
+    return (
+        parsed.scheme in {"http", "https"}
+        and bool(parsed.hostname)
+        and parsed.username is None
+        and parsed.password is None
+        and not parsed.query
+        and not parsed.fragment
+    )
 
 
 def _resolve_workflow_file(filename: str) -> str | None:
@@ -150,6 +163,14 @@ def validate_config(config: Any) -> dict:
         if not isinstance(llm, dict):
             errors.append(_issue("llm", "llm_invalid", "LLM settings must be an object."))
         else:
+            if "allowShared" in llm and type(llm["allowShared"]) is not bool:
+                errors.append(
+                    _issue(
+                        "llm.allowShared",
+                        "llm_allow_shared_invalid",
+                        "Shared-mode cloud prompt enhancement must be true or false.",
+                    )
+                )
             provider = llm.get("provider")
             if provider and provider not in ALLOWED_LLM_PROVIDERS:
                 errors.append(

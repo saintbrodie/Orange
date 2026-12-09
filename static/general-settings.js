@@ -49,6 +49,8 @@
     function show(id) {
       active = id;
       for (const [name, panel] of panels) panel.hidden = name !== id;
+      const footer = document.getElementById('save-settings-btn')?.parentElement;
+      if (footer) footer.hidden = id === 'keys';
       for (const button of navigation.children) {
         const selected = button.id === `settings-tab-${id}`;
         button.setAttribute('aria-selected', String(selected)); button.tabIndex = selected ? 0 : -1;
@@ -63,11 +65,11 @@
       else return;
       event.preventDefault(); show(ids[index]); navigation.children[index].focus();
     });
-    show(active);
+    show(new URLSearchParams(location.search).get('settings') === 'keys' ? 'keys' : active);
   }
   async function request(method, body, suffix = '') {
     const response = await adminFetch('/api/admin/credentials/civitai' + suffix, {method, headers: {'Content-Type': 'application/json'}, ...(body ? {body: JSON.stringify(body)} : {})});
-    const data = await response.json();
+    const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Could not update Civitai credential.');
     return data;
   }
@@ -79,14 +81,23 @@
     } catch (error) { $('civitai-key-status').textContent = error.message; }
   }
   async function act(method, test = false) {
+    const buttons = ['save-civitai-key', 'test-civitai-key', 'remove-civitai-key'].map(id => $(id)).filter(Boolean);
+    buttons.forEach(button => { button.disabled = true; });
     try {
-      const input = $('civitai-api-key'); const key = input.value; input.value = '';
-      if (method === 'DELETE') await request('DELETE');
-      else if (key) await request('PUT', {apiKey: key});
-      else if (!test) throw new Error('Enter a Civitai API key.');
+      const input = $('civitai-api-key'); const key = input.value;
+      if (method === 'DELETE') {
+        await request('DELETE');
+        input.value = '';
+      } else if (key) {
+        await request('PUT', {apiKey: key});
+        input.value = '';
+      } else if (!test) {
+        throw new Error('Enter a Civitai API key.');
+      }
       await refresh();
       if (test) { await request('POST', null, '/test'); $('civitai-key-status').textContent = 'Connected to Civitai.'; }
     } catch (error) { $('civitai-key-status').textContent = error.message; }
+    finally { buttons.forEach(button => { button.disabled = false; }); }
   }
   $('save-civitai-key')?.addEventListener('click', () => act('PUT'));
   $('test-civitai-key')?.addEventListener('click', () => act('PUT', true));

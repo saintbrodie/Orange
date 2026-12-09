@@ -9,7 +9,7 @@
     "background": "#09090b",
     "panel": "#18181b",
     "text": "#f4f4f5",
-    "muted": "#71717a",
+    "muted": "#9494a0",
     "radius": 24,
     "effect": "classic",
     "generateIcon": "wand-2"
@@ -34,12 +34,12 @@
     "description": "Dusty pink and sparkles.",
     "mascot": "/static/theme-assets/logos/princess-full.svg",
     "head": "/static/theme-assets/logos/princess-head.svg",
-    "accent": "#db3f8d",
+    "accent": "#b0226a",
     "accentSecondary": "#a855f7",
     "background": "#e7b6cf",
     "panel": "#f4d6e5",
     "text": "#4a1734",
-    "muted": "#9f557b",
+    "muted": "#753255",
     "radius": 30,
     "effect": "princess",
     "generateIcon": "sparkles"
