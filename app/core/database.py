@@ -13,7 +13,6 @@ def _connect(path: str = None):
     try:
         conn.execute("PRAGMA busy_timeout = 5000")
         if database_path == os.path.abspath(DB_PATH):
-            conn.execute("PRAGMA journal_mode = WAL")
             conn.execute("PRAGMA synchronous = NORMAL")
         with conn:
             yield conn
@@ -30,6 +29,8 @@ def _usage_retention_days() -> int:
 
 def init_db():
     with _connect() as conn:
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA synchronous = NORMAL")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS usage (
@@ -56,6 +57,7 @@ def init_db():
             ("estimated_cost", "REAL"),
             ("cost_currency", "TEXT DEFAULT 'USD'"),
             ("user_id", "TEXT"),
+            ("generation_id", "TEXT"),
             ("usage_json", "TEXT"),
         ]
         for column, definition in migrations:
@@ -73,8 +75,10 @@ def init_db():
             id TEXT PRIMARY KEY, provider TEXT NOT NULL, model TEXT NOT NULL,
             output_type TEXT NOT NULL, status TEXT NOT NULL, created REAL NOT NULL,
             updated REAL NOT NULL, timeout REAL NOT NULL, remote_id TEXT,
-            outputs TEXT NOT NULL DEFAULT '[]', error TEXT
+            outputs TEXT NOT NULL DEFAULT '[]', error TEXT, budget_managed INTEGER NOT NULL DEFAULT 0
         )""")
+        if "budget_managed" not in {column[1] for column in conn.execute("PRAGMA table_info(media_jobs)")}:
+            conn.execute("ALTER TABLE media_jobs ADD COLUMN budget_managed INTEGER NOT NULL DEFAULT 0")
 
         retention_days = _usage_retention_days()
         if retention_days > 0:
@@ -109,15 +113,17 @@ def log_usage(
     backend_url: str = None,
     status: str = "queued",
     error: str = None,
+    user_id: str = None,
+    generation_id: str = None,
 ):
     technical_error = error[:8000] if isinstance(error, str) else error
 
     def action():
         with _connect() as conn:
             conn.execute(
-                "INSERT INTO usage (client_ip, tool_id, prompt, prompt_id, backend_url, status, error) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (client_ip, tool_id, prompt, prompt_id, backend_url, status, technical_error),
+                "INSERT INTO usage (client_ip, tool_id, prompt, prompt_id, backend_url, status, error, user_id, generation_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (client_ip, tool_id, prompt, prompt_id, backend_url, status, technical_error, user_id, generation_id),
             )
 
     _run_with_schema_retry(action, "logging usage")
@@ -177,11 +183,23 @@ def validate_database(path: str) -> None:
         quick_check = conn.execute("PRAGMA quick_check").fetchone()
         if not quick_check or quick_check[0] != "ok":
             raise ValueError("SQLite integrity check failed")
+        disallowed = conn.execute(
+            "SELECT type, name FROM sqlite_master WHERE type IN ('trigger', 'view') "
+            "OR (type = 'table' AND UPPER(COALESCE(sql, '')) LIKE 'CREATE VIRTUAL TABLE%')"
+        ).fetchall()
+        if disallowed:
+            raise ValueError("Uploaded database contains unsupported SQLite triggers, views, or virtual tables.")
         columns = {row[1] for row in conn.execute("PRAGMA table_info(usage)").fetchall()}
         required_columns = {"id", "timestamp", "client_ip", "tool_id", "prompt"}
         missing = required_columns - columns
         if missing:
             raise ValueError(f"Invalid database schema. Missing columns: {sorted(missing)}")
+        media_columns = {row[1] for row in conn.execute("PRAGMA table_info(media_jobs)").fetchall()}
+        if media_columns:
+            required_media = {"id", "provider", "model", "output_type", "status", "created", "updated", "timeout", "outputs"}
+            missing_media = required_media - media_columns
+            if missing_media:
+                raise ValueError(f"Invalid media_jobs schema. Missing columns: {sorted(missing_media)}")
 
 
 def backup_database(destination_path: str) -> str:
@@ -211,6 +229,8 @@ def restore_database(source_path: str, backup_path: str = None) -> None:
     with closing(sqlite3.connect(source_path, timeout=5.0)) as source, _connect() as destination:
         source.backup(destination)
         destination.commit()
+        destination.execute("PRAGMA journal_mode = WAL")
+        destination.execute("PRAGMA synchronous = NORMAL")
         try:
             destination.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         except sqlite3.DatabaseError:

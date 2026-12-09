@@ -5,7 +5,9 @@
   if (!tab || !container || !adminMenu) return;
 
   const DEFAULT_CLASS = 'admin-tab flex items-center gap-2 text-zinc-400 hover:text-zinc-200 px-4 py-2 rounded-lg text-sm font-medium transition';
-  const restoreRequested = localStorage.getItem('orange_admin_tab') === 'personalization';
+  const params = new URLSearchParams(location.search);
+  const restoreRequested = localStorage.getItem('orange_admin_tab') === 'personalization'
+    && !params.has('view') && params.get('settings') !== 'keys';
   let restored = false;
 
   function deactivate() {
@@ -13,7 +15,7 @@
     container.classList.add('hidden');
   }
 
-  document.querySelectorAll('#tab-general,#tab-tools,#tab-analytics,#tab-gallery').forEach(other => {
+  document.querySelectorAll('.admin-tab:not(#tab-personalization)').forEach(other => {
     other.addEventListener('click', deactivate);
   });
   document.getElementById('logout-btn')?.addEventListener('click', deactivate);

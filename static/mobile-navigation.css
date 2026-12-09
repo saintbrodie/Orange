@@ -194,7 +194,36 @@
 
     #mobile-tool-menu-btn {
         display: flex;
+        order: 3;
         margin-left: 0;
+    }
+
+    body > .max-w-6xl > div:first-child > .orange-app-navigation {
+        order: 2;
+    }
+
+    #mobile-ai-status {
+        display: inline-flex;
+        align-self: flex-start;
+        margin-top: 0.2rem;
+        padding: 0.1rem 0.45rem;
+        border-radius: 999px;
+        font-size: 0.65rem;
+        font-weight: 700;
+        line-height: 1.25;
+        background: rgba(239, 68, 68, 0.16);
+        color: #fca5a5;
+        border: 1px solid rgba(239, 68, 68, 0.4);
+    }
+
+    #mobile-ai-status[data-state="busy"] {
+        background: rgba(245, 158, 11, 0.16);
+        color: #fcd34d;
+        border-color: rgba(245, 158, 11, 0.4);
+    }
+
+    #mobile-ai-status[hidden] {
+        display: none !important;
     }
 
     /* Body-level proxy drawer: sits above the backdrop and stays fully clickable. */
@@ -491,6 +520,22 @@
         max-width: 100% !important;
         min-width: 0 !important;
     }
+
+    #dashboard-container > :not([hidden]) ~ :not([hidden]) { margin-top: .75rem; }
+
+    #analytics-controls { align-items: stretch; gap: .65rem; }
+    #analytics-controls > div:first-child { justify-content: space-between; }
+    #analytics-periods { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    #analytics-periods button { min-width: 0; min-height: 2.5rem; padding-inline: .2rem; }
+
+    #analytics-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
+    #analytics-summary > div { min-width: 0; border-radius: .85rem; padding: .65rem .7rem; }
+    #analytics-summary h3 { margin-bottom: .25rem; color: var(--orange-text, #f4f4f5); line-height: 1.3; }
+    #analytics-attempts, #analytics-outcomes { order: -1; }
+    #analytics-summary #total-count { font-size: clamp(1.5rem, 8vw, 2.25rem); line-height: 1.2; overflow-wrap: anywhere; }
+    #analytics-summary ul { max-height: 4.5rem; padding-right: .2rem; }
+    #analytics-summary li { gap: .25rem; padding-block: .2rem; margin-block: 0; font-size: .75rem; }
+    #analytics-log-panel > div:first-child { padding: .75rem; }
 
     #tools-container {
         gap: 0.8rem !important;

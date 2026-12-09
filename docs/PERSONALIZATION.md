@@ -57,11 +57,12 @@ The Personalization tab can configure:
 - optional footer text
 - primary logo
 - compact icon / favicon
+- **Team sign-in** customization (`signIn` title, welcome message, button label, and form icon/logo shown on `/team` in Team mode)
 - custom accent, secondary accent, background, panel, text, and muted colors
 - corner radius
 - reduced, normal, or playful motion
 
-A custom primary logo replaces the preset mascot. A custom compact icon replaces the preset head asset for the favicon/compact brand treatment.
+A custom primary logo replaces the preset mascot. A custom compact icon replaces the preset head asset for the favicon/compact brand treatment. Team sign-in copy and form icon settings are persisted under `signIn` in `workflows/personalization.json`.
 
 Uploaded branding accepts PNG, JPEG, or WebP up to 3 MB and 4096 pixels in either dimension. Orange validates the image and strips metadata before storing it.
 

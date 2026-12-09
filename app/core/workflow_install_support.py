@@ -18,7 +18,11 @@ async def _remote_size(client: httpx.AsyncClient, url: str) -> int | None:
         return _size_cache[url]
     size = None
     try:
-        response = await client.head(url, headers=auth_headers(url))
+        try:
+            headers = auth_headers(url)
+        except OSError:
+            headers = {}
+        response = await client.head(url, headers=headers)
         if response.is_success:
             raw = response.headers.get("Content-Length")
             if raw:

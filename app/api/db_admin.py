@@ -7,7 +7,9 @@ from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
 from app.api.admin import MAX_DB_RESTORE_BYTES, _read_limited_upload, verify_admin
+from app.core.config import PROJECT_ROOT
 from app.core.database import backup_database, get_db_path, restore_database, validate_database
+from app.core.media_jobs import job_manager
 
 router = APIRouter()
 
@@ -48,29 +50,33 @@ async def restore_db(file: UploadFile = File(...), _=Depends(verify_admin)):
         raise HTTPException(status_code=400, detail="Only .db files are allowed")
 
     content = await _read_limited_upload(file, MAX_DB_RESTORE_BYTES, "Database backup")
-    handle = tempfile.NamedTemporaryFile(prefix="orange-restore-", suffix=".db", delete=False)
-    upload_path = handle.name
-    try:
-        handle.write(content)
-        handle.flush()
-        os.fsync(handle.fileno())
-    finally:
-        handle.close()
 
-    try:
+    def _perform_restore():
+        upload_path = None
         try:
-            validate_database(upload_path)
-        except (sqlite3.DatabaseError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail=f"Invalid Orange database backup: {exc}")
+            with tempfile.NamedTemporaryFile(prefix="orange-restore-", suffix=".db", delete=False) as handle:
+                upload_path = handle.name
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
 
-        backup_path = get_db_path() + ".bak"
-        try:
-            restore_database(upload_path, backup_path=backup_path)
-        except (sqlite3.DatabaseError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail=f"Could not restore database backup: {exc}")
-        except OSError as exc:
-            raise HTTPException(status_code=500, detail=f"Database restore failed: {exc}")
-    finally:
-        _remove_file(upload_path)
+            try:
+                validate_database(upload_path)
+            except (sqlite3.DatabaseError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail=f"Invalid Orange database backup: {exc}")
 
+            backup_dir = os.path.join(PROJECT_ROOT, "runtime", "db-backups")
+            os.makedirs(backup_dir, exist_ok=True)
+            backup_path = os.path.join(backup_dir, "usage_logs.db.bak")
+            try:
+                restore_database(upload_path, backup_path=backup_path)
+            except (sqlite3.DatabaseError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail=f"Could not restore database backup: {exc}")
+            except OSError:
+                raise HTTPException(status_code=500, detail="Database restore failed.")
+        finally:
+            if upload_path is not None:
+                _remove_file(upload_path)
+
+    await job_manager.restore_database(_perform_restore)
     return {"status": "success"}

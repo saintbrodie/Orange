@@ -160,10 +160,15 @@ class ProviderResult:
     media: list = field(default_factory=list)
     remote_id: str | None = None  # opaque, server-only file/interaction handle
     usage: dict = field(default_factory=dict)
+    reported_cost_micros: int | None = None
 
 
 class ProviderError(Exception):
     """Only constant public messages cross the adapter boundary."""
+
+
+class PreDispatchError(ProviderError):
+    """Validation or pre-dispatch rejection before any billable provider work started."""
 
 
 class DeliveryError(ProviderError):
@@ -197,7 +202,7 @@ async def _request(client, method, url, *, allow_redirect=False, **kwargs):
             if attempt < 2:
                 await asyncio.sleep(2 ** attempt)
                 continue
-            raise ProviderError("Could not connect to the media provider.") from None
+            raise PreDispatchError("Could not connect to the media provider.") from None
         except httpx.HTTPError:
             if method == "GET" and attempt < 2:
                 await asyncio.sleep(2 ** attempt)
@@ -218,6 +223,8 @@ async def _request(client, method, url, *, allow_redirect=False, **kwargs):
                 400: "Provider rejected these inputs. Check the prompt and reference images.",
                 404: "Provider model or job is unavailable. Check model access in your provider account.",
             }.get(response.status_code, "Provider request failed. It may have been accepted; check provider usage before trying again.")
+            if response.status_code in {400, 401, 403}:
+                raise PreDispatchError(message)
             raise ProviderError(message)
         if response.is_redirect and not allow_redirect:
             raise ProviderError("Provider redirected the request to an unsupported location.")

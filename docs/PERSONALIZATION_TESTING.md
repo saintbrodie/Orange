@@ -5,7 +5,7 @@ Use this checklist after changing theme assets/runtime code or before a deployme
 ## Admin/runtime
 
 - `/admin` loads and remains responsive during normal use.
-- Repeatedly switching among General Settings, Tools, Personalization, Analytics, and Gallery does not freeze the page.
+- Repeatedly switching among General Settings, Tools, Personalization, Analytics, Gallery, and (in Team mode) Team and Storage does not freeze the page.
 - Reloading `/admin` while Personalization was the last selected tab restores that tab after authentication.
 - No `Script terminated by timeout` message appears.
 
@@ -43,6 +43,7 @@ Preset mascot files are ordinary editable SVGs under `static/theme-assets/logos/
 - compact PNG/JPEG/WebP icon upload works
 - removing uploaded branding restores the active preset assets
 - custom colors, radius, and motion survive Save + reload
+- **Team sign-in** title, welcome message, button label, and form icon/logo apply on `/team` in Team mode
 
 ## Mobile
 

@@ -1,20 +1,26 @@
 """Authenticated provider management and semantic cloud submission."""
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from io import BytesIO
-from PIL import Image
+from PIL import Image, ImageOps
+from starlette.concurrency import run_in_threadpool
 
 from app.api.admin import verify_admin
 from app.api.generate import MAX_UPLOAD_BYTES, _read_validated_image
+from app.core import access, team
 from app.core import media_provider_config as config
-from app.core.media_providers import ADAPTERS, ModelDiscovery, MediaRequest, ProviderError, provider_models, validate_api_tool
+from app.core.media_providers import ADAPTERS, ModelDiscovery, MediaRequest, PreDispatchError, ProviderError, provider_models, validate_api_tool
 from app.core.media_jobs import get_job, job_manager
 
 router = APIRouter()
 
 
 @router.post('/api/jobs/{job_id}/retry-download', status_code=202)
-async def retry_download(job_id: str):
+async def retry_download(job_id: str, request: Request = None):
+    record = access.authorize_generation(request, job_id)
+    if record is not None and record["provider"] == "comfyui":
+        raise HTTPException(404, "Generation was not found.")
+    job_manager.ensure_database_available()
     job = get_job(job_id)
     if not job:
         raise HTTPException(404, 'Generation was not found.')
@@ -76,16 +82,14 @@ async def test_civitai(_=Depends(verify_admin)):
         raise HTTPException(503, "Could not test the Civitai credential.") from None
 
 
-async def _reference_image(upload):
-    _, raw, _ = await _read_validated_image(upload)
-    # All supported APIs accept PNG. Normalize MIME, animated references and
-    # metadata before transmission rather than forwarding arbitrary image tags.
+def _normalize_reference_bytes(raw: bytes) -> bytes:
     try:
         with Image.open(BytesIO(raw)) as image:
             if image.width * image.height > 40_000_000:
                 raise ValueError("Reference image is too large.")
-            clean = Image.new("RGBA" if "A" in image.getbands() or "transparency" in image.info else "RGB", image.size)
-            clean.paste(image)
+            oriented = ImageOps.exif_transpose(image)
+            clean = Image.new("RGBA" if "A" in oriented.getbands() or "transparency" in oriented.info else "RGB", oriented.size)
+            clean.paste(oriented)
             buffer = BytesIO()
             clean.save(buffer, "PNG")
             data = buffer.getvalue()
@@ -93,6 +97,14 @@ async def _reference_image(upload):
         raise ValueError("Reference image could not be prepared.") from None
     if len(data) > MAX_UPLOAD_BYTES:
         raise ValueError("Prepared reference image exceeds the upload limit.")
+    return data
+
+
+async def _reference_image(upload):
+    _, raw, _ = await _read_validated_image(upload)
+    # All supported APIs accept PNG. Normalize MIME, animated references and
+    # metadata before transmission rather than forwarding arbitrary image tags.
+    data = await run_in_threadpool(_normalize_reference_bytes, raw)
     return "reference.png", data, "image/png"
 
 
@@ -175,7 +187,19 @@ async def submit_api_tool(request, tool, prompt, aspect_ratio, resolution, durat
         if len(generation_prompt) > model.prompt_limit:
             raise ValueError(f'Prompt and tool instructions must fit within {model.prompt_limit} characters for this model.')
         semantic = MediaRequest(model.id, generation_prompt, ratio, resolution, seconds, images)
-        return job_manager.submit(provider, model, tool["id"], semantic, request.client.host if request.client else "unknown")
+        validate_inputs = getattr(ADAPTERS.get(provider), "validate_inputs", None)
+        if callable(validate_inputs):
+            try:
+                validate_inputs(semantic)
+            except PreDispatchError as exc:
+                raise ValueError(str(exc)) from None
+        return job_manager.submit(
+            provider, model, tool["id"], semantic, request.client.host if request.client else "unknown",
+            guest=access.submitting_guest(request),
+            member_id=team.request_user(request)["id"] if access.is_team() else None, tool=tool,
+            settings={"prompt": prompt.strip(), "model": model.id, "aspect_ratio": ratio, "resolution": resolution, "duration": seconds,
+                      "had_image": bool(image), "had_image2": bool(image2)},
+        )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     except ProviderError as exc:

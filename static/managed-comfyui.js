@@ -23,10 +23,11 @@
         let card = document.getElementById('managed-comfyui-card');
         if (card) return card;
 
+        const backendsPanel = document.getElementById('settings-panel-backends');
         const heading = Array.from(document.querySelectorAll('h3')).find(
             el => el.textContent.trim() === 'System Management'
         );
-        const section = heading ? heading.closest('.pt-4') : null;
+        const section = backendsPanel || document.getElementById('comfy-servers-container')?.closest('section, div') || heading?.parentElement;
         if (!section) return null;
 
         card = document.createElement('div');
@@ -155,11 +156,12 @@
     async function loadStatus() {
         const card = ensureCard();
         const key = localStorage.getItem('orange_admin_key');
-        if (!card || !key) return;
+        const teamMode = document.documentElement.dataset.orangeMode === 'team';
+        if (!card || (!key && !teamMode)) return;
 
         try {
             const response = await fetch('/api/admin/system/comfyui', {
-                headers: { Authorization: `Bearer ${key}` },
+                headers: teamMode ? {} : { Authorization: `Bearer ${key}` },
                 cache: 'no-store'
             });
             if (!response.ok) return;

@@ -3,6 +3,7 @@ import copy
 import mimetypes
 import os
 import random
+import sqlite3
 import uuid
 import httpx
 from app.core.model_bindings import backend_inventory, invalidate_inventory, resolve_models
@@ -10,6 +11,7 @@ from app.core.model_bindings import backend_inventory, invalidate_inventory, res
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 
 from app.api.generate import MAX_PROMPT_CHARS, MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, _read_validated_image
+from app.core import access, team, team_tools
 from app.core.backends import (
     decrement_active,
     get_backend_client,
@@ -21,6 +23,7 @@ from app.core.backends import (
 )
 from app.core.config import get_base_workflow, get_comfy_servers, get_tool_settings, load_config
 from app.core.database import log_usage
+from app.core.outputs import team_comfy_output_folder
 from app.core.submission import SubmissionFailure, submit_prompt, upload_image_bytes
 from app.core.workflow_assets import find_managed_asset_references
 from app.core.video_controls import apply_duration, select_input_variant
@@ -85,6 +88,8 @@ async def generate_v2(
     tool = get_tool_settings(tool_id)
     if not tool:
         raise HTTPException(status_code=400, detail="Invalid tool ID")
+    if not access.tool_allowed(tool, request):
+        raise HTTPException(403, "This tool is unavailable in the current access mode.")
     if prompt and len(prompt) > MAX_PROMPT_CHARS:
         raise HTTPException(status_code=413, detail=f"Prompt exceeds the {MAX_PROMPT_CHARS} character limit.")
     try:
@@ -106,6 +111,12 @@ async def generate_comfy(
     duration=None,
 ):
     client_ip = request.client.host if request.client else "unknown"
+    member_id = team.request_user(request)["id"] if access.is_team() else None
+
+    def record_usage(*, job_id=None, **details):
+        with access.history_write(job_id, member_id) as kept:
+            if kept:
+                log_usage(client_ip, tool_id, prompt, user_id=member_id, generation_id=job_id, **details)
 
     if prompt and len(prompt) > MAX_PROMPT_CHARS:
         raise HTTPException(status_code=413, detail=f"Prompt exceeds the {MAX_PROMPT_CHARS} character limit.")
@@ -120,10 +131,7 @@ async def generate_comfy(
     try:
         base_workflow = get_base_workflow(workflow_file)
     except Exception as exc:
-        log_usage(
-            client_ip,
-            tool_id,
-            prompt,
+        record_usage(
             status="submission_failed",
             error=f"Workflow load failure: {type(exc).__name__}: {exc}",
         )
@@ -154,10 +162,7 @@ async def generate_comfy(
     except HTTPException:
         raise
     except Exception as exc:
-        log_usage(
-            client_ip,
-            tool_id,
-            prompt,
+        record_usage(
             status="submission_failed",
             error=f"Workflow asset preparation failure: {type(exc).__name__}: {exc}",
         )
@@ -175,10 +180,24 @@ async def generate_comfy(
         generated_seed = random.randint(1, 1125899906)
 
     client_id = str(uuid.uuid4())
+    guest = access.submitting_guest(request)
+    job_id = str(uuid.uuid4()) if guest or member_id else None
     exclude_urls = []
     last_failure = None
     retry_target = None
     refreshed_rejections = set()
+    if member_id:
+        with access.job_db() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            team.require_active(connection, member_id)
+            team_tools.require_tool_enabled(connection, member_id, tool_id)
+            access.insert_owned_generation(
+                connection, job_id, member_id, tool_id, "comfyui", tool.get("outputType", "image"), client_id=client_id,
+                settings={"prompt": prompt, "aspect_ratio": aspect_ratio, "duration": duration_value, "seed": generated_seed,
+                          "had_image": bool(image_payload), "had_image2": bool(image2_payload)},
+            )
+    elif guest:
+        access.reserve_generation(job_id, guest, tool_id, "comfyui", client_id=client_id)
 
     while True:
         target_url = retry_target or await get_best_backend(
@@ -188,14 +207,14 @@ async def generate_comfy(
         retry_target = None
         if not target_url:
             technical = str(last_failure) if last_failure else "No healthy compatible backend was available."
-            log_usage(
-                client_ip,
-                tool_id,
-                prompt,
+            record_usage(
                 backend_url=exclude_urls[-1] if exclude_urls else None,
                 status="submission_failed",
                 error=technical,
+                job_id=job_id if member_id else None,
             )
+            if member_id:
+                access.fail_unconfirmed_generation(job_id, "submission_failed")
             detail = (
                 last_failure.public_message
                 if last_failure
@@ -266,6 +285,13 @@ async def generate_comfy(
                 s_map = mapping["seed"]
                 workflow[s_map["nodeId"]]["inputs"][s_map["field"]] = generated_seed
 
+            if member_id:
+                folder = team_comfy_output_folder(job_id)
+                for index, node in enumerate(workflow.values()):
+                    inputs = node.get("inputs", {})
+                    if "filename_prefix" in inputs:
+                        inputs["filename_prefix"] = f"{folder}/output-{index}"
+
             data = await submit_prompt(
                 client,
                 target_url,
@@ -297,25 +323,29 @@ async def generate_comfy(
                 exclude_urls.append(target_url)
                 continue
 
-            log_usage(
-                client_ip,
-                tool_id,
-                prompt,
+            record_usage(
                 backend_url=target_url,
                 status="submission_failed",
                 error=exc.technical_message,
+                job_id=job_id if member_id else None,
             )
+            if member_id:
+                access.fail_unconfirmed_generation(job_id, "submission_unconfirmed")
             raise HTTPException(status_code=exc.status_code, detail=exc.public_message)
+        except asyncio.CancelledError:
+            if member_id:
+                access.fail_unconfirmed_generation(job_id, "submission_unconfirmed")
+            raise
         except Exception as exc:
             technical = f"Local workflow preparation failure: {type(exc).__name__}: {exc}"
-            log_usage(
-                client_ip,
-                tool_id,
-                prompt,
+            record_usage(
                 backend_url=target_url,
                 status="submission_failed",
                 error=technical,
+                job_id=job_id if member_id else None,
             )
+            if member_id:
+                access.fail_unconfirmed_generation(job_id, "submission_failed")
             raise HTTPException(
                 status_code=422,
                 detail="Orange could not prepare this workflow. Run Workflow Preflight or check the tool mappings.",
@@ -335,10 +365,17 @@ async def generate_comfy(
         1,
     )
     prompt_id = data.get("prompt_id")
-    log_usage(client_ip, tool_id, prompt, prompt_id=prompt_id, backend_url=target_url)
+    record_usage(job_id=job_id if member_id else None, prompt_id=prompt_id, backend_url=target_url)
+    if job_id:
+        try:
+            access.attach_comfy_generation(job_id, prompt_id, target_url)
+        except (sqlite3.Error, RuntimeError) as exc:
+            raise HTTPException(
+                503, "The backend accepted the generation, but Orange could not save its access record. Check the backend before trying again.",
+            ) from exc
 
     return {
-        "prompt_id": prompt_id,
-        "client_id": client_id,
+        "prompt_id": job_id or prompt_id,
+        "client_id": job_id or client_id,
         "server_priority": server_priority,
     }

@@ -1,4 +1,6 @@
 import os
+import re
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -52,13 +54,15 @@ class SetupApiTests(unittest.TestCase):
             ["z-image-turbo", "krea-2-turbo"],
         )
 
-    def test_setup_frontend_has_lost_response_recovery(self):
-        source = os.path.join(os.path.dirname(__file__), "..", "static", "setup.js")
-        with open(source, "r", encoding="utf-8") as handle:
-            javascript = handle.read()
-        self.assertIn("orange_setup_recovery_key", javascript)
-        self.assertIn("recoverCompletedSetup", javascript)
-        self.assertIn('window.location.replace("/admin")', javascript)
+    def test_completed_setup_status_returns_the_correct_recovery_destination(self):
+        request = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"))
+        with mock.patch.object(setup, "setup_required", return_value=False), \
+                mock.patch.object(setup, "detect_install_mode", return_value="manual"):
+            for cloud_only, redirect in ((True, "/admin?settings=keys"), (False, "/admin")):
+                with self.subTest(cloud_only=cloud_only), mock.patch.object(setup, "load_config", return_value={"apiOnly": cloud_only}):
+                    status = setup.get_setup_status(request)
+                    self.assertFalse(status["required"])
+                    self.assertEqual(status["redirect"], redirect)
 
     def test_setup_frontend_waits_for_managed_comfy_startup(self):
         source = os.path.join(os.path.dirname(__file__), "..", "static", "setup.js")
@@ -74,7 +78,9 @@ class SetupApiTests(unittest.TestCase):
         source = os.path.join(os.path.dirname(__file__), "..", "static", "setup.html")
         with open(source, "r", encoding="utf-8") as handle:
             html = handle.read()
-        self.assertIn('/static/setup.js?v=7', html)
+        source = re.search(r'<script\s+src="/static/setup\.js\?v=(\d+)"', html)
+        self.assertIsNotNone(source, "The setup script must include a cache version.")
+        self.assertGreaterEqual(int(source.group(1)), 8, "Version 8 introduced the cloud-only setup flow.")
 
     def test_setup_uses_persistent_workflow_jobs(self):
         source = os.path.join(os.path.dirname(__file__), "..", "app", "api", "setup.py")

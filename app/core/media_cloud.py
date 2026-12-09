@@ -8,7 +8,7 @@ from PIL import Image
 
 from app.core.media_downloads import download_media
 from app.core.media_providers import (
-    MODELS, Media, ProviderResult, ProviderError, _request, _json, _decode, _usage, model_for,
+    MODELS, Media, ProviderResult, PreDispatchError, ProviderError, _request, _json, _decode, _usage, model_for,
 )
 
 
@@ -39,14 +39,14 @@ def unpack_handle(value):
 def validate_request(provider, request):
     model = model_for(provider, request.model)
     if not request.prompt.strip() or len(request.prompt) > model.prompt_limit:
-        raise ProviderError(f'Prompt must contain between 1 and {model.prompt_limit} characters for this model, including tool instructions.')
+        raise PreDispatchError(f'Prompt must contain between 1 and {model.prompt_limit} characters for this model, including tool instructions.')
     ratios = ('source',) if model.reference_aspect and request.images else model.ratios
     if request.aspect_ratio not in ratios or request.resolution not in model.resolutions:
-        raise ProviderError('Choose a supported aspect ratio and resolution.')
+        raise PreDispatchError('Choose a supported aspect ratio and resolution.')
     if len(request.images) > model.references or (model.requires_image and not request.images):
-        raise ProviderError('Choose the required reference images for this model.')
+        raise PreDispatchError('Choose the required reference images for this model.')
     if model.output == 'video' and request.duration not in model.durations:
-        raise ProviderError('Choose a supported video duration.')
+        raise PreDispatchError('Choose a supported video duration.')
     return model
 
 
@@ -121,13 +121,17 @@ class RunwayAdapter:
             raise ProviderError('Runway returned an invalid organization response.')
         return [model.id for model in MODELS[self.id]]
 
-    async def submit(self, client, key, request):
+    def validate_inputs(self, request):
         model = validate_request(self.id, request)
         if len(request.prompt.encode('utf-16-le')) // 2 > 1000:
-            raise ProviderError('Runway prompts must fit within 1,000 UTF-16 characters, including tool instructions.')
+            raise PreDispatchError('Runway prompts must fit within 1,000 UTF-16 characters, including tool instructions.')
         images = [data_url(image) for image in request.images]
         if any(len(value.encode('ascii')) > 5_000_000 for value in images):
-            raise ProviderError('Runway reference images must fit within its 5 MB data URL limit. Resize the image before uploading.')
+            raise PreDispatchError('Runway reference images must fit within its 5 MB data URL limit. Resize the image before uploading.')
+        return model, images
+
+    async def submit(self, client, key, request):
+        model, images = self.validate_inputs(request)
         body = {'model': model.id, 'promptText': request.prompt, 'ratio': self.image_ratios[request.aspect_ratio]}
         if model.output == 'image':
             endpoint = 'text_to_image'
@@ -172,8 +176,16 @@ class FalAdapter:
             raise ProviderError('fal returned an invalid model catalog.')
         return [item['endpoint_id'] for item in payload['models'] if isinstance(item, dict) and isinstance(item.get('endpoint_id'), str)]
 
-    async def submit(self, client, key, request):
+    def validate_inputs(self, request):
         model = validate_request(self.id, request)
+        if model.output != 'image' and model.requires_image:
+            with Image.open(BytesIO(request.images[0][1])) as image:
+                if min(image.size) < 300 or not .4 <= image.width / image.height <= 2.5:
+                    raise PreDispatchError('Kling needs a reference at least 300 pixels on each side with an aspect ratio between 0.4 and 2.5.')
+        return model
+
+    async def submit(self, client, key, request):
+        model = self.validate_inputs(request)
         body = {'prompt': request.prompt}
         if model.output == 'image':
             body.update(image_size=self.image_sizes[request.aspect_ratio], output_format='png')
@@ -182,9 +194,6 @@ class FalAdapter:
         else:
             body.update(duration=request.duration, resolution=request.resolution)
             if model.requires_image:
-                with Image.open(BytesIO(request.images[0][1])) as image:
-                    if min(image.size) < 300 or not .4 <= image.width / image.height <= 2.5:
-                        raise ProviderError('Kling needs a reference at least 300 pixels on each side with an aspect ratio between 0.4 and 2.5.')
                 body['start_image_url'] = data_url(request.images[0])
             else:
                 body['aspect_ratio'] = request.aspect_ratio

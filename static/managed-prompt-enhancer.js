@@ -4,8 +4,17 @@
   function authFetch(url, options = {}) {
     const key = localStorage.getItem('orange_admin_key');
     options.headers = options.headers || {};
-    options.headers.Authorization = `Bearer ${key || ''}`;
+    if (document.documentElement.dataset.orangeMode !== 'team') options.headers.Authorization = `Bearer ${key || ''}`;
     return fetch(url, options);
+  }
+
+  function escapeHtml(value) {
+    return String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
   }
 
   function formatBytes(value) {
@@ -74,7 +83,7 @@
           <div class="h-full bg-violet-500 transition-all duration-300" style="width:${total ? percent : 4}%"></div>
         </div>
         <div class="flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-zinc-500 font-mono">
-          ${status.currentFile ? `<span class="text-zinc-400">${status.currentFile}</span>` : ''}
+          ${status.currentFile ? `<span class="text-zinc-400">${escapeHtml(status.currentFile)}</span>` : ''}
           ${total ? `<span>${formatBytes(downloaded)} / ${formatBytes(total)} · ${percent.toFixed(1)}%</span>` : ''}
           ${status.speedBps ? `<span>${formatBytes(status.speedBps)}/s</span>` : ''}
         </div>
@@ -104,19 +113,19 @@
             <strong class="text-sm text-zinc-200">Internal LLM</strong>
             ${badge}
           </div>
-          <p class="text-xs text-zinc-500 mt-1">${model.name || 'Gemma 4 E2B Instruct'} · ${model.quantization || 'Q4_0 QAT'} · ~3.35 GB</p>
+          <p class="text-xs text-zinc-500 mt-1">${escapeHtml(model.name || 'Gemma 4 E2B Instruct')} · ${escapeHtml(model.quantization || 'Q4_0 QAT')} · ~3.35 GB</p>
           <p class="text-[11px] text-zinc-600 mt-1">Orange's private prompt-enhancement model. It runs through an internal llama.cpp server, CPU-first so ComfyUI keeps the GPU, and unloads after 5 idle minutes.</p>
         </div>
       </div>
-      ${status.message ? `<div class="text-xs ${failed ? 'text-red-300' : 'text-zinc-400'}">${status.message}</div>` : ''}
-      ${status.error ? `<div class="bg-red-950/30 border border-red-900/60 rounded-xl p-3 text-xs text-red-300 break-words">${status.error}</div>` : ''}
+      ${status.message ? `<div class="text-xs ${failed ? 'text-red-300' : 'text-zinc-400'}">${escapeHtml(status.message)}</div>` : ''}
+      ${status.error ? `<div class="bg-red-950/30 border border-red-900/60 rounded-xl p-3 text-xs text-red-300 break-words">${escapeHtml(status.error)}</div>` : ''}
       ${progressHtml(status)}
       <div class="flex flex-wrap gap-2">
         ${!installed && supported ? `<button id="managed-enhancer-install" ${installing ? 'disabled' : ''} class="bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white px-3 py-2 rounded-lg text-xs font-semibold transition flex items-center gap-2"><i data-lucide="${failed ? 'rotate-ccw' : 'download'}" class="w-3.5 h-3.5"></i>${failed ? 'Retry Install' : 'Install Gemma 4'}</button>` : ''}
         ${installed ? '<button id="managed-enhancer-test" class="bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-300 px-3 py-2 rounded-lg text-xs font-semibold transition flex items-center gap-2"><i data-lucide="play" class="w-3.5 h-3.5"></i>Test</button>' : ''}
         ${installed ? '<button id="managed-enhancer-remove" class="bg-zinc-900 hover:bg-red-950/40 border border-zinc-800 hover:border-red-900 text-zinc-500 hover:text-red-300 px-3 py-2 rounded-lg text-xs font-medium transition">Remove internal model</button>' : ''}
       </div>
-      ${!supported ? `<div class="text-xs text-amber-300">Internal LLM is not packaged for ${status.platform || 'this platform'} yet. Existing Ollama and API providers still work.</div>` : ''}
+      ${!supported ? `<div class="text-xs text-amber-300">Internal LLM is not packaged for ${escapeHtml(status.platform || 'this platform')} yet. Existing Ollama and API providers still work.</div>` : ''}
       <div id="managed-enhancer-action-status" class="text-xs text-zinc-500"></div>
     `;
 
@@ -131,7 +140,7 @@
 
   async function refreshStatus() {
     if (document.getElementById('setting-llm-provider')?.value !== 'managed') return;
-    if (!localStorage.getItem('orange_admin_key')) return;
+    if (document.documentElement.dataset.orangeMode !== 'team' && !localStorage.getItem('orange_admin_key')) return;
     try {
       const response = await authFetch('/api/admin/prompt-enhancer/managed/status');
       if (!response.ok) return;

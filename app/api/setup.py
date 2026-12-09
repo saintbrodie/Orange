@@ -3,6 +3,7 @@ import asyncio
 import ipaddress
 import os
 import secrets
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
@@ -10,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Request
 from app.api.workflow_pack_admin import _schedule_install_job as schedule_install_job
 from app.core.backends import backend_manager, workflow_compatibility_key
 from app.core.config import get_base_workflow, load_config, save_config
+from app.core.rate_limit import SlidingWindowRateLimiter
 from app.core.onboarding import detect_install_mode, managed_comfy_dir, managed_models_root, mark_setup_complete, setup_required
 from app.core.managed_prompt_enhancer import MANAGED_MODEL_ID, get_status as get_managed_prompt_status, schedule_install as schedule_managed_prompt_install
 from app.core.preflight import run_preflight
@@ -31,6 +33,7 @@ from app.core.workflow_packs import (
 
 router = APIRouter()
 ROUTING_BLOCKING_WARNING_CODES = {"value_unavailable"}
+_SETUP_AUTH_FAILURES = SlidingWindowRateLimiter()
 
 
 def _require_setup_pending() -> None:
@@ -64,10 +67,18 @@ def _require_setup_client(request: Request) -> None:
 
 
 def _normalize_url(value: str) -> str:
-    url = str(value or "").strip().rstrip("/")
-    if not (url.startswith("http://") or url.startswith("https://")):
+    raw = str(value or "").strip()
+    if not raw or any(ord(ch) <= 32 for ch in raw):
         raise HTTPException(status_code=400, detail="ComfyUI URL must start with http:// or https://")
-    return url
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="ComfyUI URL is invalid.") from None
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise HTTPException(status_code=400, detail="ComfyUI URL must start with http:// or https://")
+    if parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment:
+        raise HTTPException(status_code=400, detail="ComfyUI URL must not include credentials, query strings, or fragments.")
+    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path.rstrip("/"), "", "")).rstrip("/")
 
 
 def _routing_compatible(backend: dict) -> bool:
@@ -116,30 +127,6 @@ async def _read_backend_metadata(url: str) -> tuple[dict, dict, dict]:
     return object_info, queue if isinstance(queue, dict) else {}, system_stats
 
 
-async def _preflight_pack(pack_id: str, server: dict) -> tuple[dict, bool]:
-    manifest = get_workflow_pack(pack_id)
-    workflow_file = manifest["workflowFile"]
-    tool = manifest["tool"]
-    workflow = get_base_workflow(workflow_file)
-    node_mapping = tool.get("nodeMapping") or {}
-    preflight = await run_preflight(workflow_file, workflow, node_mapping, [server])
-    backends = preflight.get("backends") or []
-    routable = any(_routing_compatible(backend) for backend in backends)
-    compatibility_key = workflow_compatibility_key(workflow_file, workflow, node_mapping)
-    backend_manager.record_preflight(compatibility_key, _cacheable_preflight_results(backends))
-    for variant in tool_variants(tool)[1:]:
-        variant_file = variant["workflowFile"]
-        variant_workflow = get_base_workflow(variant_file)
-        variant_mapping = variant.get("nodeMapping") or {}
-        check = await run_preflight(variant_file, variant_workflow, variant_mapping, [server])
-        variant_backends = check.get("backends") or []
-        key = workflow_compatibility_key(variant_file, variant_workflow, variant_mapping)
-        backend_manager.record_preflight(key, _cacheable_preflight_results(variant_backends))
-        if not any(_routing_compatible(backend) for backend in variant_backends):
-            return check, False
-    return preflight, routable
-
-
 def _selected_pack_ids(payload: dict, known_packs: set[str]) -> list[str]:
     requested = payload.get("selectedPacks")
     if requested is None:
@@ -177,7 +164,8 @@ def get_setup_status(request: Request):
     required = setup_required()
     mode = detect_install_mode()
     if not required:
-        return {"required": False, "installMode": mode}
+        redirect = "/admin?settings=keys" if load_config().get("apiOnly") else "/admin"
+        return {"required": False, "installMode": mode, "redirect": redirect}
 
     managed_dir = managed_comfy_dir()
     model_root = managed_models_root() or resolve_models_root()
@@ -225,14 +213,20 @@ async def complete_setup(payload: dict, request: Request):
 
     admin_key = str(payload.get("adminKey") or "").strip()
     if not setup_required():
-        configured_key = str(load_config().get("adminKey") or "")
+        peer = request.client.host if request.client else "unknown"
+        if _SETUP_AUTH_FAILURES.is_limited(f"peer:{peer}", 10) or _SETUP_AUTH_FAILURES.is_limited("all", 60):
+            raise HTTPException(status_code=429, detail="Too many setup verification attempts. Try again in a minute.")
+        config = load_config()
+        configured_key = str(config.get("adminKey") or "")
         if admin_key and configured_key and secrets.compare_digest(admin_key, configured_key):
             return {
                 "status": "already_complete",
                 "alreadyComplete": True,
-                "redirect": "/admin",
+                "redirect": "/admin?settings=keys" if config.get("apiOnly") else "/admin",
                 "managedPromptEnhancer": get_managed_prompt_status(),
             }
+        _SETUP_AUTH_FAILURES.allow(f"peer:{peer}", 10)
+        _SETUP_AUTH_FAILURES.allow("all", 60)
         raise HTTPException(
             status_code=409,
             detail="Initial setup is already complete. Open Admin and sign in with the password created during setup.",
@@ -248,7 +242,7 @@ async def complete_setup(payload: dict, request: Request):
         config.update(adminKey=admin_key, tools=[], comfyServers=[], apiOnly=True)
         save_config(config)
         mark_setup_complete()
-        return {"status": "complete", "packs": [], "queuedPackCount": 0, "redirect": "/admin"}
+        return {"status": "complete", "packs": [], "queuedPackCount": 0, "redirect": "/admin?settings=keys"}
 
     comfy_url = _normalize_url(payload.get("comfyUrl") or "http://127.0.0.1:8188")
     requested_root = str(payload.get("modelsRoot") or "").strip() or None

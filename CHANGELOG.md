@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+### Access modes and Team accounts
+
+- Adds **Local**, **Open LAN**, and **Team** access modes configurable under **Admin → General Settings → System** (saved in `runtime/listener.json` for the launcher), plus optional private-LAN HTTP support and explicit host/tool allowlists (`ORANGE_LAN_HOSTS`, `ORANGE_LAN_TOOLS`, `ORANGE_LAN_PROMPT_ENHANCEMENT`).
+- Adds Team accounts with `owner`, `operator`, and `member` roles, invite links, direct **Add user**, password resets, searchable/filterable/sortable paginated **Account Management**, teams/groups with per-account tool overrides, Staff **Analytics** & **Gallery**, and Owner/Operator/Member workspaces.
+- Adds organization sign-in via OpenID Connect (confidential web client, authorization code flow with `S256` PKCE and `RS256` ID tokens, single-use organization invitations, and account linking/unlinking).
+- Adds `python -m scripts.team_owner` for headless owner setup and host recovery.
+
+### Budgets, history privacy, and storage
+
+- Adds monthly USD API workspace and per-member budgets with per-tool cost estimates, UTC month resets, provider-reported charge reconciliation, and pre-dispatch release when local validation or pre-dispatch rejection fails before execution.
+- Adds **My generation history** on Generate, Owner **My history privacy** controls under **Admin → Storage** (disable saving / clear history, 24-hour temporary retrieval window), and opt-in **Allow generation history deletion** for deleting individual generations or clearing own history in **My generations** / **Gallery**.
+- Tracks completion in the background for ComfyUI jobs with saved history. Owners can configure each backend to keep results there or archive copies under `runtime/comfy-media/`, with local storage totals under **Admin → Storage**.
+
+### Workspace, personalization, and offline assets
+
+- Refreshes the Generate workspace layout (`static/generation-workspace.css`) and adds **Admin → Personalization → Team sign-in** white-label options for `/team`.
+- Vendors WaveSurfer.js v7.12.12 locally (`static/wavesurfer.min.js`) so the UI loads with zero external CDN requests, backed by an offline asset check in CI.
+
+### Security and reliability
+
+- Hardens output serving with a raster-only image allowlist (blocking SVG responses) and `X-Content-Type-Options: nosniff` + `Content-Security-Policy: default-src 'none'; sandbox` headers.
+- Restricts server LLM environment API keys to official HTTPS provider endpoints, rejects link-local/unspecified LLM base URLs, and enforces case-insensitive reserved workflow filename protection.
+- Stores each Team ComfyUI job in its own backend output folder and verifies that remote files belong to that folder before serving or archiving them.
+- Enables WAL mode on `runtime/job-access.db`, rejects SQLite triggers, views, and virtual tables in uploaded backups, and blocks cloud submissions and download retries during a restore. A restore requires the cloud queue to be idle.
+- Removes legacy shadowed routes, limits failed Admin login attempts, and purges removed users' Orange-held history, archives, and budget limits while preserving historical workspace spend.
+
+### Upgrading
+
+- Existing installs that previously relied on LAN access must opt in to **Open LAN** or **Team** under **Admin → General Settings → System** and restart Orange through the launcher.
+- Back up `runtime/job-access.db`, `usage_logs.db`, `runtime/media/`, and `runtime/comfy-media/` together for Team deployments.
+- Team media workflows need save nodes that honor `filename_prefix`. Older results outside their job folders require an existing Orange archive for retrieval in Orange.
+
 ## v1.2.0 - 2026-11-20
 
 ### Cloud generation

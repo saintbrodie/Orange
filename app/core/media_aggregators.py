@@ -4,7 +4,8 @@ from io import BytesIO
 
 from PIL import Image
 
-from app.core.media_providers import Model, ModelDiscovery, Media, ProviderResult, ProviderError, _request, _json, _decode, _usage, model_for, valid_model_id
+from app.core.budgets import usd_micros
+from app.core.media_providers import Model, ModelDiscovery, Media, ProviderResult, PreDispatchError, ProviderError, _request, _json, _decode, _usage, model_for, valid_model_id
 
 RATIOS = ("1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "4:5", "5:4", "21:9")
 RESOLUTIONS = ("512", "768", "1K", "1.5K", "2K", "4K")
@@ -32,7 +33,13 @@ def raster_result(payload):
             media.append(Media(_decode(item['b64_json']), mime))
     if not media:
         raise ProviderError('Provider returned no raster image. The request may have been filtered.')
-    return ProviderResult(media=media, usage=_usage(payload.get('usage')))
+    usage = payload.get('usage')
+    reported_cost = mapping(usage).get('cost')
+    try:
+        reported_micros = usd_micros(reported_cost, round_up=True) if type(reported_cost) in {int, float} else None
+    except ValueError:
+        reported_micros = None
+    return ProviderResult(media=media, usage=_usage(usage), reported_cost_micros=reported_micros)
 
 
 class OpenRouterAdapter:
@@ -123,10 +130,25 @@ class VeniceAdapter(OpenRouterAdapter):
                 models.append(Model(item['id'], label(spec.get('name'), item['id'], key), ratios=ratios or (('1:1',) if edit else ('1:1', '3:2', '2:3')), resolutions=resolutions or ('standard',), references=1 if edit else 0, requires_image=edit, send_ratio=bool(ratios), pixel_dimensions=not ratios and not edit, prompt_limit=limit))
         return ModelDiscovery(list({model.id: model for model in models}.values()))
 
-    async def submit(self, client, key, request):
+    def validate_inputs(self, request):
         model = model_for(self.id, request.model)
         if len(request.prompt) > model.prompt_limit:
-            raise ProviderError('Prompt exceeds this model’s character limit.')
+            raise PreDispatchError('Prompt exceeds this model’s character limit.')
+        if model.requires_image:
+            if len(request.images) != 1:
+                raise PreDispatchError('This editing model requires one reference image.')
+            _, data, _ = request.images[0]
+            with Image.open(BytesIO(data)) as image:
+                if min(image.size) < 64 or image.width * image.height < 65536:
+                    raise PreDispatchError('Venice editing requires an image with at least 65,536 pixels and sides of at least 64 pixels.')
+                if image.width * image.height > 33_177_600 or len(data) >= 25_000_000:
+                    raise PreDispatchError('The reference image exceeds Venice’s editing limit.')
+        elif request.images:
+            raise PreDispatchError('Choose a Venice editing model to use a reference image.')
+        return model
+
+    async def submit(self, client, key, request):
+        model = self.validate_inputs(request)
         body = {'model': request.model, 'prompt': request.prompt}
         if model.send_ratio:
             body['aspect_ratio'] = request.aspect_ratio
@@ -135,22 +157,13 @@ class VeniceAdapter(OpenRouterAdapter):
         if request.resolution != 'standard':
             body['resolution'] = request.resolution
         if model.requires_image:
-            if len(request.images) != 1:
-                raise ProviderError('This editing model requires one reference image.')
             _, data, _ = request.images[0]
-            with Image.open(BytesIO(data)) as image:
-                if min(image.size) < 64 or image.width * image.height < 65536:
-                    raise ProviderError('Venice editing requires an image with at least 65,536 pixels and sides of at least 64 pixels.')
-                if image.width * image.height > 33_177_600 or len(data) >= 25_000_000:
-                    raise ProviderError('The reference image exceeds Venice’s editing limit.')
             body.update(image=base64.b64encode(data).decode('ascii'), output_format='png')
             response = await _request(client, 'POST', f'{self.base}/image/edit', json=body, headers=self.headers(key))
             mime = response.headers.get('content-type', '').split(';')[0]
             if mime not in {'image/png', 'image/jpeg', 'image/webp'}:
                 raise ProviderError('Venice returned an invalid editing response.')
             return ProviderResult(media=[Media(response.content, mime)])
-        if request.images:
-            raise ProviderError('Choose a Venice editing model to use a reference image.')
         body.update(format='png', return_binary=False, variants=1)
         payload = _json(await _request(client, 'POST', f'{self.base}/image/generate', json=body, headers=self.headers(key)))
         images = payload.get('images', [])

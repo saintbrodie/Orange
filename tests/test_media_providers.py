@@ -469,6 +469,12 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(setup, "setup_required", return_value=True), patch.object(setup, "load_config", return_value={}), patch.object(setup, "save_config") as save, patch.object(setup, "mark_setup_complete"), patch.object(setup, "_read_backend_metadata", AsyncMock()) as comfy:
             result = await setup.complete_setup({"adminKey": "password-123", "apiOnly": True}, request())
             self.assertEqual(result["status"], "complete"); comfy.assert_not_called()
+            self.assertEqual(result["redirect"], "/admin?settings=keys")
             self.assertTrue(save.call_args.args[0]["apiOnly"])
+        with patch.object(setup, "setup_required", return_value=False), patch.object(setup, "load_config", return_value={"adminKey": "password-123", "apiOnly": True}), patch.object(setup, "get_managed_prompt_status", return_value={}):
+            self.assertEqual(setup.get_setup_status(request())["redirect"], "/admin?settings=keys")
+            result = await setup.complete_setup({"adminKey": "password-123"}, request())
+            self.assertTrue(result["alreadyComplete"])
+            self.assertEqual(result["redirect"], "/admin?settings=keys")
         with patch.object(status, "get_tool_settings", return_value=tool()), patch.object(config, "ready", return_value=True), patch.object(status, "get_backend_client", AsyncMock()) as backend:
             self.assertEqual((await status.get_health("cloud-tool"))["status"], "ready"); backend.assert_not_called()

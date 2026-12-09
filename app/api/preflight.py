@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from app.api.admin import verify_admin
 from app.core.backends import backend_manager, workflow_compatibility_key
-from app.core.config import PROJECT_ROOT, get_comfy_servers, get_base_workflow
+from app.core.config import PROJECT_ROOT, get_comfy_servers, get_base_workflow, is_reserved_workflow_file
 from app.core.model_bindings import backend_inventory, input_options, model_filename, model_references, normalize_backend, save_binding
 from app.core.preflight import run_preflight
 
@@ -20,7 +20,7 @@ async def update_model_binding(payload: dict, _=Depends(verify_admin)):
         raise HTTPException(status_code=404, detail="Configured backend was not found")
     url = server["url"].rstrip("/")
     filename = str(payload.get("workflowFile") or "")
-    if not filename or os.path.basename(filename) != filename or "\\" in filename or filename == "workflows-config.json":
+    if not filename or os.path.basename(filename) != filename or "\\" in filename or is_reserved_workflow_file(filename):
         raise HTTPException(status_code=400, detail="A workflow filename is required")
     try:
         workflow = get_base_workflow(filename)
@@ -92,7 +92,7 @@ async def preflight_workflow(payload: dict, _=Depends(verify_admin)):
     workflow_file = os.path.basename(str(payload.get("workflowFile", "")).strip())
     if not workflow_file or not workflow_file.lower().endswith(".json"):
         raise HTTPException(status_code=400, detail="A valid workflowFile is required")
-    if workflow_file == "workflows-config.json":
+    if is_reserved_workflow_file(workflow_file):
         raise HTTPException(status_code=400, detail="Config file cannot be preflighted as a workflow")
 
     node_mapping = payload.get("nodeMapping") or {}

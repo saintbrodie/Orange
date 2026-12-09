@@ -9,7 +9,7 @@ Orange pins a tested ComfyUI revision in `runtime/managed-runtime.json`. Pinokio
 - **Update ComfyUI to Latest (Advanced)** switches to upstream's untested revision.
 - **Rollback ComfyUI** restores the previous revision.
 
-An older managed install is adopted without moving its current revision. After an update, Orange checks installed workflows at startup. See **Admin → General Settings → System Management** for the result. If validation fails, rollback is manual.
+An older managed install is adopted without moving its current revision. After an update, Orange checks installed workflows at startup. Open **Admin → General Settings → Backends** to see the current and Orange-tested revisions, update channel, previous revision, and validation result. If validation fails, rollback is manual.
 
 ## Maintainers: validate a new pin
 

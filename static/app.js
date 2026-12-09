@@ -7,8 +7,15 @@ document.addEventListener("DOMContentLoaded", () => {
     let selectedAspectRatio = null;
     let selectedImageFile = null;
     let selectedImage2File = null;
+    let secondImageRequired = false;
+    let optionalReference = false;
     let currentOutputType = 'image';
     let lastResultBlob = null;
+    let resultUrl;
+    let viewedResult = null;
+    let historyRequest;
+    let activeEventSource = null;
+    const recentRecipes = new Map();
     let wavesurfer = null;
 
     // DOM Elements
@@ -38,6 +45,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const image2Preview = document.getElementById('image2-preview');
     const previewImg2 = document.getElementById('preview-img2');
     const clearImage2Btn = document.getElementById('clear-image2-btn');
+    const addReferenceBtn = document.getElementById('add-reference-btn');
 
     const aspectRatioContainer = document.getElementById('aspect-ratio-container');
     const generateBtn = document.getElementById('generate-btn');
@@ -57,11 +65,24 @@ document.addEventListener("DOMContentLoaded", () => {
     const errorBanner = document.getElementById('error-banner');
     const errorMessage = document.getElementById('error-message');
     const retryDownloadBtn = document.getElementById('retry-download-btn');
+    const errorActionLink = document.getElementById('error-action-link');
+    const teamBudgetHint = document.getElementById('team-budget-hint');
+    const cancelGeneratingBtn = document.getElementById('cancel-generating-btn');
 
     // Init
-    fetch(configUrl).then(res => res.json()).then(data => {
+    generateBtn.disabled = true;
+    const toolsLoaded = fetch(configUrl).then(res => {
+        if (!res.ok) throw new Error('Could not load tools.');
+        return res.json();
+    }).then(data => {
         config = data;
         renderTools();
+        if (!config.tools.length) {
+            aiStatusText.innerText = 'No tools available';
+            generateBtn.classList.add('opacity-50', 'cursor-not-allowed');
+            showError('No generation tools are available.');
+            return;
+        }
         selectTool(config.tools[0].id);
     }).catch(err => {
         showError("Failed to load tools.");
@@ -72,6 +93,7 @@ document.addEventListener("DOMContentLoaded", () => {
         config.tools.forEach(tool => {
             const btn = document.createElement('button');
             const isActive = tool.id === selectedToolId;
+            if (isActive) btn.setAttribute('aria-current', 'true');
             btn.className = `w-full text-left px-4 py-3 rounded-xl text-sm font-medium transition-all border flex items-center justify-between group ${
                 isActive 
                 ? 'bg-orange-500/10 border-orange-500/30 text-orange-400' 
@@ -81,12 +103,19 @@ document.addEventListener("DOMContentLoaded", () => {
             // Choose icon based on output type
             let iconName = 'chevron-right';
             
-            btn.innerHTML = `
-                <span>${tool.name}</span>
-                <i data-lucide="${iconName}" class="w-4 h-4 opacity-50 ${isActive ? 'text-orange-400 opacity-100' : 'group-hover:opacity-100'}"></i>
-            `;
+            const nameSpan = document.createElement('span');
+            nameSpan.textContent = tool.name || tool.id;
+            const icon = document.createElement('i');
+            icon.setAttribute('data-lucide', iconName);
+            icon.className = `w-4 h-4 opacity-50 ${isActive ? 'text-orange-400 opacity-100' : 'group-hover:opacity-100'}`;
+            btn.append(nameSpan, icon);
             
-            btn.onclick = () => selectTool(tool.id);
+            btn.onclick = () => {
+                if (!generatingLayer.classList.contains('hidden')) return;
+                historyRequest?.abort();
+                if (!resultLayer.classList.contains('hidden')) goBackToForm();
+                selectTool(tool.id);
+            };
             toolTabs.appendChild(btn);
         });
         lucide.createIcons();
@@ -109,32 +138,17 @@ document.addEventListener("DOMContentLoaded", () => {
         }
 
         ratios.forEach(ratio => {
-            const btn = document.createElement('button');
-            const isSelected = ratio === selectedAspectRatio;
-            btn.className = `py-3 rounded-xl flex items-center justify-center font-medium text-sm transition-all border ${isSelected ? 'bg-zinc-800 border-zinc-600 text-zinc-100' : 'bg-transparent border-zinc-800 text-zinc-500 hover:text-zinc-300 hover:border-zinc-700'}`;
-            
-            let iconClass = "border-2 rounded-sm border-current mr-2 ";
-            if(ratio.includes('1:1') || ratio.toLowerCase().includes('square')) iconClass += "w-4 h-4";
-            else if((() => { const parts = ratio.split(':').map(Number); return parts.length === 2 && parts[1] > parts[0]; })()) iconClass += "w-3 h-5";
-            else iconClass += "w-5 h-3";
-
-            btn.innerHTML = `<div class="${iconClass}"></div> ${ratio}`;
+            const option = new Option(ratio, ratio);
             if (tool.outputScale) {
                 const size = ratiosObj[ratio];
-                const outputSize = `${size.width * tool.outputScale}×${size.height * tool.outputScale}`;
-                btn.title = `${outputSize} output`;
-                const dimensions = document.createElement('span');
-                dimensions.className = 'ml-2 text-[10px] opacity-70';
-                dimensions.textContent = outputSize;
-                btn.appendChild(dimensions);
+                option.textContent += ` (${size.width * tool.outputScale}×${size.height * tool.outputScale})`;
             }
-            btn.onclick = () => {
-                selectedAspectRatio = ratio;
-                renderAspectRatios();
-            };
-            aspectRatios.appendChild(btn);
+            aspectRatios.appendChild(option);
         });
+        aspectRatios.value = selectedAspectRatio;
     }
+
+    aspectRatios.addEventListener('change', () => { selectedAspectRatio = aspectRatios.value; });
 
     function selectTool(toolId) {
         if (selectedToolId !== toolId) errorBanner.classList.add('hidden');
@@ -150,10 +164,17 @@ document.addEventListener("DOMContentLoaded", () => {
 
         const mapping = tool.nodeMapping;
         
-        const imageLabel = document.getElementById('image1-label');
-        if (imageLabel) imageLabel.textContent = tool.provider && tool.firstFrame ? 'Reference image (optional)' : tool.firstFrame ? 'First frame (optional)' : 'Image 1';
-        const image2Label = document.getElementById('image2-label');
-        if (image2Label) image2Label.textContent = tool.optionalReference ? 'Reference image (optional)' : 'Image 2';
+        const sourceLabel = mapping.image || !tool.firstFrame ? 'Source image' : tool.provider ? 'Reference image (optional)' : 'First frame (optional)';
+        document.getElementById('image1-label').textContent = sourceLabel;
+        const sourceName = sourceLabel.replace(' (optional)', '').toLowerCase();
+        previewImg.alt = `Selected ${sourceName}`;
+        clearImageBtn.setAttribute('aria-label', `Remove ${sourceName}`);
+        secondImageRequired = Boolean(mapping.image2);
+        optionalReference = Boolean(tool.optionalReference && !secondImageRequired);
+        const secondLabel = optionalReference ? 'Reference image' : 'Second image';
+        document.getElementById('image2-label').textContent = secondLabel;
+        previewImg2.alt = `Selected ${secondLabel.toLowerCase()}`;
+        clearImage2Btn.setAttribute('aria-label', `Remove ${secondLabel.toLowerCase()}`);
         const durationContainer = document.getElementById('duration-container');
         const durationInput = document.getElementById('duration-input');
         durationContainer.classList.toggle('hidden', !tool.duration);
@@ -179,29 +200,11 @@ document.addEventListener("DOMContentLoaded", () => {
         }
         if (tool.resolution) resolutionInput.value = tool.resolution.default;
 
-        // Image 1
-        if(mapping.image || tool.firstFrame) {
-            imageUploadContainer.classList.remove('hidden');
-            image1Box.classList.remove('hidden');
-        } else {
-            imageUploadContainer.classList.add('hidden');
-            image1Box.classList.add('hidden');
-            clearImage();
-        }
-
-        // Image 2
-        if(mapping.image2 || tool.optionalReference) {
-            imageUploadContainer.classList.remove('hidden');
-            image2Box.classList.remove('hidden');
-        } else {
-            image2Box.classList.add('hidden');
-            clearImage2();
-        }
-
-        // If neither image mapping, hide the whole container
-        if(!mapping.image && !mapping.image2 && !tool.firstFrame && !tool.optionalReference) {
-            imageUploadContainer.classList.add('hidden');
-        }
+        const hasSourceInput = Boolean(mapping.image || tool.firstFrame);
+        image1Box.classList.toggle('hidden', !hasSourceInput);
+        if (!hasSourceInput) clearImage();
+        if (!secondImageRequired && !optionalReference) clearImage2();
+        else syncReferenceInput();
 
         // Prompt
         if(mapping.prompt) {
@@ -226,13 +229,52 @@ document.addEventListener("DOMContentLoaded", () => {
         } else {
             aspectRatioContainer.classList.add('hidden');
         }
-        
-        // Trigger adjust height because layout changed
-        setTimeout(() => {
-            if (promptInput) promptInput.dispatchEvent(new Event('input'));
-        }, 10);
+
+        updateBudgetHint(tool);
         checkAiStatus();
     }
+
+    function formatMicrosUsd(micros) {
+        return new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 4 }).format(micros / 1e6);
+    }
+
+    function updateBudgetHint(tool) {
+        if (!teamBudgetHint) return;
+        const budget = config?.teamBudget;
+        if (!budget || !tool || (tool.provider || 'comfyui') === 'comfyui') {
+            teamBudgetHint.classList.add('hidden');
+            teamBudgetHint.textContent = '';
+            return;
+        }
+        teamBudgetHint.classList.remove('hidden');
+        if (tool.needsEstimate) {
+            teamBudgetHint.textContent = budget.role === 'owner'
+                ? 'Set a cost estimate under Team → Cloud tool estimates before generating.'
+                : 'Needs a cost estimate from a Team owner before generating.';
+            return;
+        }
+        teamBudgetHint.textContent = `Est. ${formatMicrosUsd(tool.estimateMicros)} · ${formatMicrosUsd(budget.remainingMicros)} left this month`;
+    }
+
+    promptInput.addEventListener('keydown', event => {
+        if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !generateBtn.disabled) {
+            event.preventDefault();
+            generateBtn.click();
+        }
+    });
+
+    cancelGeneratingBtn?.addEventListener('click', () => {
+        if (activeEventSource) {
+            activeEventSource.close();
+            activeEventSource = null;
+        }
+        generatingLayer.classList.add('hidden');
+        generatingLayer.classList.remove('flex');
+        uiContainer.classList.remove('hidden');
+        checkAiStatus();
+        if (!promptContainer.classList.contains('hidden')) promptInput.focus({ preventScroll: true });
+        else generateBtn.focus({ preventScroll: true });
+    });
 
     // Prompt Enhancement Logic
     if (enhancePromptBtn) {
@@ -286,65 +328,25 @@ document.addEventListener("DOMContentLoaded", () => {
         });
     }
 
-    // Auto-resize prompt textarea reactively
-    if (promptInput) {
-        const minHeight = 120; // approximate height for rows="5"
-        
-        const adjustHeight = () => {
-            // Calculate max height based on current layout state BEFORE setting height to auto
-            const uiContainer = document.getElementById('ui-container');
-            const currentPromptHeight = promptInput.offsetHeight;
-            const otherElementsHeight = uiContainer.offsetHeight - currentPromptHeight;
-            
-            // Available space in the flex-1 container: window.innerHeight * 0.8
-            // Subtract ~160px for padding and buffer to avoid triggering the outer scrollbar
-            const availableSpace = (window.innerHeight * 0.8) - 160; 
-            
-            let maxHeight = availableSpace - otherElementsHeight;
-            maxHeight = Math.max(120, maxHeight); // Ensure a sensible minimum max-height
-            
-            promptInput.style.height = 'auto';
-            let nextHeight = promptInput.scrollHeight;
-            
-            if (nextHeight < minHeight) nextHeight = minHeight;
-            if (nextHeight > maxHeight) {
-                nextHeight = maxHeight;
-                promptInput.style.overflowY = 'auto';
-            } else {
-                promptInput.style.overflowY = 'hidden';
-            }
-            promptInput.style.height = nextHeight + 'px';
-        };
-        
-        promptInput.addEventListener('input', adjustHeight);
-        window.addEventListener('resize', adjustHeight);
-        
-        // Intercept programmatic value changes to trigger auto-resize
-        const descriptor = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
-        Object.defineProperty(promptInput, 'value', {
-            get: function() {
-                return descriptor.get.call(this);
-            },
-            set: function(val) {
-                descriptor.set.call(this, val);
-                adjustHeight();
-            }
+    function bindUploadButton(button, input, selectImage) {
+        button.addEventListener('click', () => input.click());
+        button.addEventListener('dragover', event => {
+            event.preventDefault();
+            button.classList.add('is-dragging');
         });
-        
-        // Initial adjust
-        adjustHeight();
+        button.addEventListener('dragleave', () => button.classList.remove('is-dragging'));
+        button.addEventListener('drop', event => {
+            event.preventDefault();
+            button.classList.remove('is-dragging');
+            const file = event.dataTransfer.files[0];
+            if (file) selectImage(file);
+        });
     }
 
-    // Image 1 Upload Logic
-    dropzone.addEventListener('dragover', (e) => { e.preventDefault(); dropzone.classList.add('border-zinc-600'); });
-    dropzone.addEventListener('dragleave', () => dropzone.classList.remove('border-zinc-600'));
-    dropzone.addEventListener('drop', (e) => {
-        e.preventDefault();
-        dropzone.classList.remove('border-zinc-600');
-        if(e.dataTransfer.files && e.dataTransfer.files[0]) {
-            handleImageSelected(e.dataTransfer.files[0]);
-        }
-    });
+    bindUploadButton(dropzone, imageInput, handleImageSelected);
+    bindUploadButton(dropzone2, image2Input, handleImage2Selected);
+    bindUploadButton(addReferenceBtn, image2Input, handleImage2Selected);
+
     imageInput.addEventListener('change', (e) => {
         if(e.target.files && e.target.files[0]) {
             handleImageSelected(e.target.files[0]);
@@ -352,33 +354,36 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     function handleImageSelected(file) {
+        const hasFocus = document.activeElement === dropzone;
         selectedImageFile = file;
         const url = URL.createObjectURL(file);
         previewImg.src = url;
         dropzone.classList.add('hidden');
         imagePreview.classList.remove('hidden');
         errorBanner.classList.add('hidden');
+        if (hasFocus) clearImageBtn.focus({ preventScroll: true });
     }
 
     function clearImage() {
         selectedImageFile = null;
         imageInput.value = '';
-        previewImg.src = '';
+        previewImg.removeAttribute('src');
         imagePreview.classList.add('hidden');
         dropzone.classList.remove('hidden');
     }
-    clearImageBtn.addEventListener('click', clearImage);
-
-    // Image 2 Upload Logic
-    dropzone2.addEventListener('dragover', (e) => { e.preventDefault(); dropzone2.classList.add('border-zinc-600'); });
-    dropzone2.addEventListener('dragleave', () => dropzone2.classList.remove('border-zinc-600'));
-    dropzone2.addEventListener('drop', (e) => {
-        e.preventDefault();
-        dropzone2.classList.remove('border-zinc-600');
-        if(e.dataTransfer.files && e.dataTransfer.files[0]) {
-            handleImage2Selected(e.dataTransfer.files[0]);
-        }
+    clearImageBtn.addEventListener('click', () => {
+        clearImage();
+        dropzone.focus({ preventScroll: true });
     });
+
+    function syncReferenceInput() {
+        const showReference = secondImageRequired || (optionalReference && Boolean(selectedImage2File));
+        const canAddReference = optionalReference && !selectedImage2File;
+        image2Box.classList.toggle('hidden', !showReference);
+        addReferenceBtn.classList.toggle('hidden', !canAddReference);
+        imageUploadContainer.classList.toggle('hidden', image1Box.classList.contains('hidden') && !showReference && !canAddReference);
+    }
+
     image2Input.addEventListener('change', (e) => {
         if(e.target.files && e.target.files[0]) {
             handleImage2Selected(e.target.files[0]);
@@ -386,25 +391,41 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     function handleImage2Selected(file) {
+        const hasFocus = document.activeElement === dropzone2 || document.activeElement === addReferenceBtn;
         selectedImage2File = file;
         const url = URL.createObjectURL(file);
         previewImg2.src = url;
         dropzone2.classList.add('hidden');
         image2Preview.classList.remove('hidden');
         errorBanner.classList.add('hidden');
+        syncReferenceInput();
+        if (hasFocus) clearImage2Btn.focus({ preventScroll: true });
     }
 
     function clearImage2() {
         selectedImage2File = null;
         image2Input.value = '';
-        previewImg2.src = '';
+        previewImg2.removeAttribute('src');
         image2Preview.classList.add('hidden');
         dropzone2.classList.remove('hidden');
+        syncReferenceInput();
     }
-    clearImage2Btn.addEventListener('click', clearImage2);
+    clearImage2Btn.addEventListener('click', () => {
+        clearImage2();
+        (optionalReference ? addReferenceBtn : dropzone2).focus({ preventScroll: true });
+    });
 
-    function showError(msg) {
+    function showError(msg, { actionHref, actionLabel } = {}) {
         retryDownloadBtn.classList.add('hidden');
+        if (errorActionLink) {
+            if (actionHref && actionLabel) {
+                errorActionLink.href = actionHref;
+                errorActionLink.textContent = actionLabel;
+                errorActionLink.classList.remove('hidden');
+            } else {
+                errorActionLink.classList.add('hidden');
+            }
+        }
         errorMessage.innerText = msg;
         errorBanner.classList.remove('hidden');
     }
@@ -434,11 +455,21 @@ document.addEventListener("DOMContentLoaded", () => {
         if(tool.duration) formData.append("duration", document.getElementById("duration-input").value);
         if(tool.resolution) formData.append("resolution", document.getElementById("resolution-input").value);
         if((tool.nodeMapping.image2 || tool.optionalReference) && selectedImage2File) formData.append("image2", selectedImage2File);
+        const recipe = {
+            prompt: formData.get('prompt'),
+            aspect_ratio: formData.get('aspect_ratio'),
+            duration: formData.get('duration'),
+            resolution: formData.get('resolution'),
+            image: formData.get('image'),
+            image2: formData.get('image2'),
+        };
+        historyRequest?.abort();
 
         // UI Reset
         uiContainer.classList.add('hidden');
         generatingLayer.classList.remove('hidden');
         generatingLayer.classList.add('flex');
+        cancelGeneratingBtn?.focus({ preventScroll: true });
         
         const generatingTitle = document.getElementById('generating-title');
         const queueStatus = document.getElementById('queue-status');
@@ -470,13 +501,18 @@ document.addEventListener("DOMContentLoaded", () => {
             });
 
             if(!res.ok) {
-                const err = await res.json();
-                throw new Error(err.detail || "Failed to start generation");
+                const err = await res.json().catch(() => ({}));
+                const error = new Error(err.detail || "Failed to start generation");
+                error.status = res.status;
+                throw error;
             }
 
             const data = await res.json();
             const promptId = data.prompt_id;
             const clientId = data.client_id;
+            recentRecipes.set(promptId, recipe);
+            if (recentRecipes.size > 8) recentRecipes.delete(recentRecipes.keys().next().value);
+            document.dispatchEvent(new Event('orange:generation-history-changed'));
 
             // Update status with the actual server that was selected (no race condition)
             if (data.server_priority) {
@@ -486,12 +522,22 @@ document.addEventListener("DOMContentLoaded", () => {
             listenToQueue(promptId, clientId, selectedToolId);
 
         } catch (e) {
-            showGenerationError(e.message);
+            const role = config?.teamBudget?.role;
+            if (e.status === 402 || (e.status === 403 && /cost estimate/i.test(e.message))) {
+                const href = role === 'owner' ? '/admin?view=team#team-spend' : '/team#team-spend';
+                showGenerationError(e.message, { actionHref: href, actionLabel: 'Open API budget & estimates' });
+            } else {
+                showGenerationError(e.message);
+            }
         }
     });
 
     function listenToQueue(promptId, clientId, toolId) {
-        const evtSource = new EventSource(`/api/status?prompt_id=${promptId}&client_id=${clientId}&tool_id=${toolId}`);
+        activeEventSource?.close();
+        const statusQuery = new URLSearchParams({ prompt_id: promptId, client_id: clientId, tool_id: toolId });
+        const evtSource = new EventSource(`/api/status?${statusQuery}`);
+        activeEventSource = evtSource;
+        let transientErrors = 0;
         
         const progressBarFill = document.getElementById('progress-bar-fill');
         const progressContainer = document.getElementById('progress-container');
@@ -501,7 +547,10 @@ document.addEventListener("DOMContentLoaded", () => {
         const queueStatus = document.getElementById('queue-status');
 
         evtSource.onmessage = (event) => {
-            const data = JSON.parse(event.data);
+            if (activeEventSource !== evtSource) return;
+            transientErrors = 0;
+            let data;
+            try { data = JSON.parse(event.data); } catch { return; }
             if(data.status === 'queue') {
                 generatingTitle.innerText = "Waiting in Queue...";
                 queueStatus.innerText = `Queue position: ${data.position}`;
@@ -550,9 +599,13 @@ document.addEventListener("DOMContentLoaded", () => {
                 
             } else if (data.status === 'completed') {
                 evtSource.close();
-                fetchAndShowResult(promptId);
+                if (activeEventSource === evtSource) activeEventSource = null;
+                document.dispatchEvent(new Event('orange:generation-history-changed'));
+                showFreshResult(promptId);
             } else if (data.status === 'error') {
                 evtSource.close();
+                if (activeEventSource === evtSource) activeEventSource = null;
+                document.dispatchEvent(new Event('orange:generation-history-changed'));
                 showGenerationError(data.detail || "An error occurred during generation.");
                 if (data.retry_delivery && selectedToolId === toolId) {
                     offerDownloadRetry(promptId, clientId, toolId);
@@ -560,172 +613,219 @@ document.addEventListener("DOMContentLoaded", () => {
             }
         };
 
-        evtSource.onerror = (err) => {
+        evtSource.onerror = async () => {
+            if (activeEventSource !== evtSource) return;
+            transientErrors += 1;
+            if (evtSource.readyState !== EventSource.CLOSED && transientErrors < 2) {
+                queueStatus.innerText = 'Reconnecting…';
+                return;
+            }
             evtSource.close();
-            fetchAndShowResult(promptId).catch(() => {
-                showGenerationError("Lost connection to server.");
-            });
+            if (activeEventSource === evtSource) activeEventSource = null;
+            try {
+                const check = await fetch(`/api/outputs?${new URLSearchParams({ prompt_id: promptId, type: currentOutputType })}`);
+                if (check.ok) {
+                    const data = await check.json().catch(() => ({}));
+                    if (data.count > 0) {
+                        await showFreshResult(promptId);
+                        return;
+                    }
+                }
+            } catch { /* fall through to friendly connection-lost message */ }
+            showGenerationError('Connection lost while checking status. Your generation may still be running — check Generation history or try again.');
         };
     }
 
-    async function fetchAndShowResult(promptId) {
+    async function showFreshResult(promptId) {
         const generatingTitle = document.getElementById('generating-title');
         const typeLabel = currentOutputType === 'video' ? 'Video' : currentOutputType === 'audio' ? 'Audio' : 'Image';
         const tool = config.tools.find(t => t.id === selectedToolId);
-        const mapping = tool ? (tool.nodeMapping || {}) : {};
-        
         try {
             generatingTitle.innerText = `Finalizing ${typeLabel}...`;
-            document.getElementById('queue-status').classList.remove('hidden');
-            document.getElementById('queue-status').innerText = config.tools.find(t => t.id === selectedToolId)?.provider ? 'Preparing file' : currentOutputType === 'image' ? 'Stripping metadata' : 'Preparing file';
-            
-            const outputRes = await fetch(`/api/output?prompt_id=${promptId}&type=${currentOutputType}`);
-            if(!outputRes.ok) throw new Error(`${typeLabel} not found`);
-            
-            const blob = await outputRes.blob();
-            lastResultBlob = blob;
-            const url = URL.createObjectURL(blob);
-            
-            // Reset all result elements
-            resultImage.classList.add('hidden');
-            resultVideo.classList.add('hidden');
-            if (audioUI) audioUI.classList.add('hidden');
-            if (outputTextContainer) outputTextContainer.classList.add('hidden');
-            resultImage.src = '';
-            resultVideo.src = '';
-            resultAudio.src = '';
-
-            // File extension and download label
-            let ext = '.jpg';
-            let downloadLabel = 'Download Image';
-
-            if (currentOutputType === 'audio') {
-                resultAudio.src = url;
-                if (audioUI) audioUI.classList.remove('hidden');
-                
-                // Initialize WaveSurfer
-                if (!wavesurfer) {
-                    wavesurfer = WaveSurfer.create({
-                        container: '#waveform',
-                        waveColor: '#3f3f46',
-                        progressColor: '#ea580c',
-                        cursorColor: '#f97316',
-                        barWidth: 2,
-                        barRadius: 3,
-                        cursorWidth: 1,
-                        height: 100,
-                        barGap: 3
-                    });
-
-                    wavesurfer.on('play', () => {
-                        document.getElementById('audio-play-pause').innerHTML = '<i data-lucide="pause" class="w-8 h-8 fill-current"></i>';
-                        lucide.createIcons();
-                    });
-
-                    wavesurfer.on('pause', () => {
-                        document.getElementById('audio-play-pause').innerHTML = '<i data-lucide="play" class="w-8 h-8 fill-current"></i>';
-                        lucide.createIcons();
-                    });
-
-                    wavesurfer.on('timeupdate', (currentTime) => {
-                        const duration = wavesurfer.getDuration();
-                        document.getElementById('audio-timer').innerText = `${formatTime(currentTime)} / ${formatTime(duration)}`;
-                    });
-                }
-
-                wavesurfer.load(url);
-                
-                const mimeExtMap = { 
-                    'audio/wav': '.wav', 
-                    'audio/mpeg': '.mp3', 
-                    'audio/flac': '.flac',
-                    'audio/ogg': '.ogg',
-                    'audio/mp4': '.m4a'
-                };
-                ext = mimeExtMap[blob.type] || '.flac';
-                downloadLabel = 'Download Audio';
-            } else if (blob.type.startsWith('image/')) {
-                // Handle images, gifs, and animated webps in the image element
-                resultImage.src = url;
-                resultImage.classList.remove('hidden');
-                
-                // Get extension from MIME type
-                const mimeExtMap = { 'image/gif': '.gif', 'image/webp': '.webp', 'image/png': '.png' };
-                ext = mimeExtMap[blob.type] || '.jpg';
-                downloadLabel = currentOutputType === 'video' ? 'Download Video' : 'Download Image';
-            } else {
-                // Handle actual video files (mp4, webm, etc)
-                resultVideo.src = url;
-                resultVideo.classList.remove('hidden');
-                
-                const mimeExtMap = { 'video/webm': '.webm', 'video/x-matroska': '.mkv', 'video/quicktime': '.mov' };
-                ext = mimeExtMap[blob.type] || '.mp4';
-                downloadLabel = 'Download Video';
-            }
-
-            // Fetch Output Text if mapped
-            if (mapping.outputText) {
-                try {
-                    const textRes = await fetch(`/api/output?prompt_id=${promptId}&type=text`);
-                    if (textRes.ok) {
-                        const textData = await textRes.json();
-                        outputTextDisplay.innerText = textData.text;
-                        outputTextContainer.classList.remove('hidden');
-                    }
-                } catch (e) { console.error("Error fetching output text", e); }
-            }
-
-            downloadBtnText.innerText = downloadLabel;
-
-            // Show "Use as Input" if the current tool accepts an image input and output is an image
-            const currentTool = config.tools.find(t => t.id === selectedToolId);
-            const hasImageInput = currentTool && currentTool.nodeMapping && currentTool.nodeMapping.image;
-            const outputIsImage = blob.type && blob.type.startsWith('image/');
-            if (hasImageInput && outputIsImage) {
-                useAsInputBtn.classList.remove('hidden');
-                useAsInputBtn.classList.add('flex');
-            } else {
-                useAsInputBtn.classList.add('hidden');
-                useAsInputBtn.classList.remove('flex');
-            }
-
-            // Show "Modify" for image outputs on tools WITHOUT image input, if a modify tool is configured
-            const modifyToolId = config.modifyTool;
-            const modifyToolExists = modifyToolId && config.tools.some(t => t.id === modifyToolId);
-            if (!hasImageInput && outputIsImage && modifyToolExists) {
-                modifyBtn.classList.remove('hidden');
-                modifyBtn.classList.add('flex');
-            } else {
-                modifyBtn.classList.add('hidden');
-                modifyBtn.classList.remove('flex');
-            }
-            
-            generatingLayer.classList.add('hidden');
-            generatingLayer.classList.remove('flex');
-            resultLayer.classList.remove('hidden');
-            resultLayer.classList.add('flex');
-
-            // Setup download
-            downloadBtn.onclick = () => {
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = `creation-${promptId.substring(0,8)}${ext}`;
-                document.body.appendChild(a);
-                a.click();
-                document.body.removeChild(a);
-            };
-
-        } catch (e) {
-            showGenerationError(`Failed to fetch final ${typeLabel.toLowerCase()}. It might have failed on the server.`);
+            queueStatus.classList.remove('hidden');
+            queueStatus.innerText = tool?.provider || currentOutputType !== 'image' ? 'Preparing file' : 'Stripping metadata';
+            await fetchAndShowResult(promptId, currentOutputType, tool, recentRecipes.get(promptId));
+        } catch (error) {
+            showGenerationError(error.status ? error.message : `Could not load the final ${typeLabel.toLowerCase()}.`);
         }
     }
 
-    function showGenerationError(msg) {
+    async function fetchAndShowResult(promptId, outputType, tool, recipe, signal, index = 0, { preserveGallery = false } = {}) {
+        const outputUrl = (type, itemIndex) => {
+            const query = { prompt_id: promptId, type };
+            if (itemIndex != null) query.index = itemIndex;
+            return `/api/media?${new URLSearchParams(query)}`;
+        };
+        const options = { signal };
+        const outputRes = await fetch(outputUrl(outputType, index), options);
+        if (!outputRes.ok) {
+            const data = await outputRes.json().catch(() => ({}));
+            const error = new Error(data.detail || 'This result is unavailable.');
+            error.status = outputRes.status;
+            throw error;
+        }
+        let text;
+        let blob;
+        if (outputType === 'text') {
+            text = (await outputRes.json()).text;
+            blob = new Blob([text || ''], { type: 'text/plain' });
+        } else {
+            blob = await outputRes.blob();
+            if (tool?.nodeMapping?.outputText) {
+                const response = await fetch(outputUrl('text'), options).catch(() => null);
+                if (response?.ok) text = (await response.json().catch(() => ({}))).text;
+            }
+        }
+        signal?.throwIfAborted();
+        displayResult({ promptId, outputType, tool, recipe, blob, text, index, preserveGallery });
+    }
+
+    function displayResult({ promptId, outputType, tool, recipe, blob, text, index = 0, preserveGallery = false }) {
+        releaseResultMedia();
+        lastResultBlob = blob;
+        const url = URL.createObjectURL(blob);
+        resultUrl = url;
+
+        // Reset all result elements
+        resultImage.classList.add('hidden');
+        resultVideo.classList.add('hidden');
+        if (audioUI) audioUI.classList.add('hidden');
+        if (outputTextContainer) outputTextContainer.classList.add('hidden');
+        resultAudio.classList.add('hidden');
+        document.getElementById('audio-play-pause').classList.toggle('hidden', !window.WaveSurfer);
+        document.getElementById('result-media').classList.toggle('hidden', outputType === 'text');
+
+        // File extension and download label
+        let ext = '.jpg';
+        let downloadLabel = 'Download Image';
+
+        if (outputType === 'text') {
+            ext = '.txt';
+            downloadLabel = 'Download Text';
+        } else if (outputType === 'audio') {
+            resultAudio.src = url;
+            if (audioUI) audioUI.classList.remove('hidden');
+
+            if (!window.WaveSurfer) {
+                resultAudio.classList.remove('hidden');
+            } else if (!wavesurfer) {
+                wavesurfer = WaveSurfer.create({
+                    container: '#waveform',
+                    waveColor: '#3f3f46',
+                    progressColor: '#ea580c',
+                    cursorColor: '#f97316',
+                    barWidth: 2,
+                    barRadius: 3,
+                    cursorWidth: 1,
+                    height: 64,
+                    barGap: 3
+                });
+
+                wavesurfer.on('play', () => {
+                    document.getElementById('audio-play-pause').innerHTML = '<i data-lucide="pause" class="w-8 h-8 fill-current"></i>';
+                    lucide.createIcons();
+                });
+
+                wavesurfer.on('pause', () => {
+                    document.getElementById('audio-play-pause').innerHTML = '<i data-lucide="play" class="w-8 h-8 fill-current"></i>';
+                    lucide.createIcons();
+                });
+
+                wavesurfer.on('timeupdate', (currentTime) => {
+                    const duration = wavesurfer.getDuration();
+                    document.getElementById('audio-timer').innerText = `${formatTime(currentTime)} / ${formatTime(duration)}`;
+                });
+            }
+
+            wavesurfer?.load(url).catch(() => {
+                if (resultUrl === url) resultAudio.classList.remove('hidden');
+            });
+
+            const mimeExtMap = {
+                'audio/wav': '.wav',
+                'audio/mpeg': '.mp3',
+                'audio/flac': '.flac',
+                'audio/ogg': '.ogg',
+                'audio/mp4': '.m4a'
+            };
+            ext = mimeExtMap[blob.type] || '.flac';
+            downloadLabel = 'Download Audio';
+        } else if (blob.type.startsWith('image/')) {
+            // Handle images, gifs, and animated webps in the image element
+            resultImage.src = url;
+            resultImage.classList.remove('hidden');
+
+            // Get extension from MIME type
+            const mimeExtMap = { 'image/gif': '.gif', 'image/webp': '.webp', 'image/png': '.png' };
+            ext = mimeExtMap[blob.type] || '.jpg';
+            downloadLabel = outputType === 'video' ? 'Download Video' : 'Download Image';
+        } else {
+            // Handle actual video files (mp4, webm, etc)
+            resultVideo.src = url;
+            resultVideo.classList.remove('hidden');
+
+            const mimeExtMap = { 'video/webm': '.webm', 'video/x-matroska': '.mkv', 'video/quicktime': '.mov' };
+            ext = mimeExtMap[blob.type] || '.mp4';
+            downloadLabel = 'Download Video';
+        }
+
+        if (text != null) {
+            outputTextDisplay.textContent = text;
+            outputTextContainer.classList.remove('hidden');
+        }
+
+        downloadBtnText.innerText = downloadLabel;
+
+        const outputIsImage = blob.type.startsWith('image/');
+        const selectedTool = config?.tools.find(t => t.id === selectedToolId);
+        const inputTool = acceptsImage(tool) ? tool : acceptsImage(selectedTool) ? selectedTool : null;
+        const modifyTool = config?.tools.find(t => t.id === config.modifyTool);
+        useAsInputBtn.classList.toggle('hidden', !outputIsImage || !inputTool);
+        modifyBtn.classList.toggle('hidden', !outputIsImage || !!inputTool || !acceptsImage(modifyTool));
+        viewedResult = { tool, recipe, inputTool, modifyTool };
+
+        generatingLayer.classList.add('hidden');
+        generatingLayer.classList.remove('flex');
+        uiContainer.classList.add('hidden');
+        resultLayer.classList.remove('hidden');
+        resultLayer.classList.add('flex');
+        if (!preserveGallery) backBtn.focus({ preventScroll: true });
+
+        // Setup download
+        downloadBtn.onclick = () => {
+            const a = document.createElement('a');
+            a.href = url;
+            const suffix = index > 0 ? `-${index + 1}` : '';
+            a.download = `creation-${promptId.substring(0,8)}${suffix}${ext}`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+        };
+
+        if (!preserveGallery) {
+            document.dispatchEvent(new CustomEvent('orange:result-shown', {
+                detail: { promptId, outputType, prompt: recipe?.prompt, canRegenerate: !!tool },
+            }));
+        }
+    }
+
+    resultLayer.addEventListener('orange:select-output', async event => {
+        const { promptId, outputType, index } = event.detail || {};
+        if (!promptId || index == null) return;
+        const current = viewedResult;
+        try {
+            await fetchAndShowResult(promptId, outputType, current?.tool, current?.recipe, undefined, index, { preserveGallery: true });
+        } catch (error) {
+            showGenerationError(error.message || 'Could not load that output.');
+        }
+    });
+
+    function showGenerationError(msg, options) {
         generatingLayer.classList.add('hidden');
         generatingLayer.classList.remove('flex');
         uiContainer.classList.remove('hidden');
         generateBtn.disabled = false;
-        showError(msg);
+        showError(msg, options);
     }
 
     function offerDownloadRetry(promptId, clientId, toolId) {
@@ -754,46 +854,107 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     function goBackToForm() {
+        historyRequest?.abort();
         resultLayer.classList.add('hidden');
         resultLayer.classList.remove('flex');
         uiContainer.classList.remove('hidden');
         generateBtn.disabled = false;
         useAsInputBtn.classList.add('hidden');
-        useAsInputBtn.classList.remove('flex');
         modifyBtn.classList.add('hidden');
-        modifyBtn.classList.remove('flex');
         // Reset progress visually
         document.getElementById('progress-bar-fill').style.width = '0%';
         document.getElementById('progress-percentage').innerText = '0%';
         document.getElementById('progress-steps').innerText = '0 / 0';
-        // Stop video/audio playback
+        viewedResult = null;
+        releaseResultMedia();
+        document.dispatchEvent(new Event('orange:result-closed'));
+        if (!promptContainer.classList.contains('hidden')) promptInput.focus({ preventScroll: true });
+        else generateBtn.focus({ preventScroll: true });
+    }
+
+    function releaseResultMedia() {
         resultVideo.pause();
         resultAudio.pause();
-        if (wavesurfer) wavesurfer.pause();
+        wavesurfer?.pause();
+        [resultImage, resultVideo, resultAudio].forEach(media => media.removeAttribute('src'));
+        if (resultUrl) URL.revokeObjectURL(resultUrl);
+        resultUrl = null;
+        lastResultBlob = null;
     }
 
     backBtn.addEventListener('click', goBackToForm);
 
-    useAsInputBtn.addEventListener('click', () => {
-        if (!lastResultBlob) return;
-        // Convert the output blob into a File and set it as the image input
-        const ext = lastResultBlob.type.split('/')[1] || 'png';
-        const file = new File([lastResultBlob], `output.${ext}`, { type: lastResultBlob.type });
-        handleImageSelected(file);
+    function acceptsImage(tool) {
+        return tool?.nodeMapping?.image || tool?.firstFrame || tool?.nodeMapping?.image2 || tool?.optionalReference;
+    }
+
+    function useResultAsInput(tool) {
+        if (!lastResultBlob || !tool) return;
+        if (selectedToolId !== tool.id) selectTool(tool.id);
+        const extension = lastResultBlob.type.split('/')[1] || 'png';
+        const file = new File([lastResultBlob], `output.${extension}`, { type: lastResultBlob.type });
+        if (tool.nodeMapping.image || tool.firstFrame) handleImageSelected(file);
+        else handleImage2Selected(file);
         goBackToForm();
+    }
+
+    useAsInputBtn.addEventListener('click', () => useResultAsInput(viewedResult?.inputTool));
+    modifyBtn.addEventListener('click', () => useResultAsInput(viewedResult?.modifyTool));
+
+    resultLayer.addEventListener('orange:regenerate-result', () => {
+        const { tool, recipe } = viewedResult || {};
+        if (!tool) return;
+        goBackToForm();
+        errorBanner.classList.add('hidden');
+        selectTool(tool.id);
+        clearImage();
+        clearImage2();
+        promptInput.value = recipe?.prompt ?? '';
+        if ([...aspectRatios.options].some(option => option.value === recipe?.aspect_ratio)) {
+            aspectRatios.value = recipe.aspect_ratio;
+            selectedAspectRatio = recipe.aspect_ratio;
+        }
+        for (const [field, id] of [['duration', 'duration-input'], ['resolution', 'resolution-input']]) {
+            const control = document.getElementById(id);
+            const value = String(recipe?.[field] ?? '');
+            if ([...control.options].some(option => option.value === value)) control.value = value;
+        }
+        if (recipe?.image) handleImageSelected(recipe.image);
+        if (recipe?.image2) handleImage2Selected(recipe.image2);
+        const missingImage = (recipe?.had_image || tool.nodeMapping.image) && !recipe?.image;
+        const missingImage2 = (recipe?.had_image2 || tool.nodeMapping.image2) && !recipe?.image2;
+        if (missingImage || missingImage2) {
+            showError(`Reattach the original ${missingImage && missingImage2 ? 'images' : 'image'} to regenerate this result.`);
+        } else if (!recipe || recipe.legacy || (tool.nodeMapping.prompt && !promptInput.value.trim())) {
+            showError('Review the prompt and settings, then select Generate.');
+        } else {
+            generateBtn.click();
+        }
     });
 
-    modifyBtn.addEventListener('click', () => {
-        if (!lastResultBlob || !config.modifyTool) return;
-        const modifyToolId = config.modifyTool;
-        // Switch to the modify tool first
-        selectTool(modifyToolId);
-        // Convert the output blob into a File and set it as the image input
-        const ext = lastResultBlob.type.split('/')[1] || 'png';
-        const file = new File([lastResultBlob], `output.${ext}`, { type: lastResultBlob.type });
-        handleImageSelected(file);
-        goBackToForm();
-    });
+    window.OrangeGeneration = {
+        toolName: id => config?.tools.find(tool => tool.id === id)?.name || id,
+        async openSavedResult(job, viewSignal) {
+            if (!generatingLayer.classList.contains('hidden')) throw new Error('Wait for the current generation to finish.');
+            historyRequest?.abort();
+            const controller = new AbortController();
+            historyRequest = controller;
+            const signal = viewSignal ? AbortSignal.any([controller.signal, viewSignal]) : controller.signal;
+            try {
+                await toolsLoaded;
+                signal.throwIfAborted();
+                const tool = config?.tools.find(tool => tool.id === job.tool_id);
+                let recipe = recentRecipes.get(job.id);
+                if (!recipe && tool) {
+                    const response = await fetch(`/api/team/generations/${encodeURIComponent(job.id)}/settings`, { signal }).catch(() => null);
+                    if (response?.ok) recipe = await response.json().catch(() => null);
+                }
+                await fetchAndShowResult(job.id, job.output_type, tool, recipe, signal);
+            } finally {
+                if (historyRequest === controller) historyRequest = null;
+            }
+        },
+    };
 
     document.getElementById('audio-play-pause').onclick = () => {
         if (wavesurfer) wavesurfer.playPause();
@@ -821,9 +982,20 @@ document.addEventListener("DOMContentLoaded", () => {
     // AI Status Polling
     const aiStatusDot = document.getElementById('ai-status-dot');
     const aiStatusText = document.getElementById('ai-status-text');
+    let healthCheckInFlight = false;
+
+    function setMobileAiStatus(state, text) {
+        const badge = document.getElementById('mobile-ai-status');
+        if (!badge) return;
+        badge.dataset.state = state;
+        badge.textContent = text;
+        badge.hidden = state === 'ready';
+    }
 
     async function checkAiStatus() {
+        if (!selectedToolId || document.hidden || !generatingLayer.classList.contains('hidden') || healthCheckInFlight) return;
         const vramWarning = document.getElementById('vram-warning');
+        healthCheckInFlight = true;
         try {
             const checkingTool = selectedToolId;
             const res = await fetch('/api/health?tool_id=' + encodeURIComponent(checkingTool || ''));
@@ -834,6 +1006,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 aiStatusText.innerText = 'AI Ready';
                 generateBtn.disabled = false;
                 generateBtn.classList.remove('opacity-50', 'cursor-not-allowed');
+                setMobileAiStatus(resData.busy ? 'busy' : 'ready', resData.busy ? 'Queue busy' : '');
                 
                 if (vramWarning) {
                     if (resData.busy) {
@@ -848,6 +1021,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 aiStatusText.innerText = 'AI Offline';
                 generateBtn.disabled = true;
                 generateBtn.classList.add('opacity-50', 'cursor-not-allowed');
+                setMobileAiStatus('offline', 'AI Offline');
             }
         } catch(e) {
             vramWarning?.classList.add('hidden');
@@ -855,6 +1029,9 @@ document.addEventListener("DOMContentLoaded", () => {
             aiStatusText.innerText = 'AI Offline';
             generateBtn.disabled = true;
             generateBtn.classList.add('opacity-50', 'cursor-not-allowed');
+            setMobileAiStatus('offline', 'AI Offline');
+        } finally {
+            healthCheckInFlight = false;
         }
     }
 
@@ -862,5 +1039,8 @@ document.addEventListener("DOMContentLoaded", () => {
     if (aiStatusDot && aiStatusText) {
         checkAiStatus();
         setInterval(checkAiStatus, 10000);
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden) checkAiStatus();
+        });
     }
 });

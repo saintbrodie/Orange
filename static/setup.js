@@ -12,6 +12,20 @@ function setStatus(el, message, kind = "") {
   el.className = `status ${kind}`.trim();
 }
 
+function openAdmin(result, key = localStorage.getItem("orange_setup_recovery_key")) {
+  if (key && key.length >= 8) localStorage.setItem("orange_admin_key", key);
+  localStorage.removeItem("orange_setup_recovery_key");
+  const redirect = result.redirect || ($("api-only").checked ? "/admin?settings=keys" : "/admin");
+  window.location.replace(redirect === "/admin?settings=keys" ? redirect : "/admin");
+}
+
+function showSetupPath() {
+  const cloud = $("api-only").checked;
+  document.querySelectorAll("[data-comfy-only]").forEach(section => { section.hidden = cloud; });
+  $("cloud-next").hidden = !cloud;
+  $("finish-setup").textContent = cloud ? "Finish and open API Keys" : "Finish setup";
+}
+
 function sourceLabel(url) {
   if (!url) return "";
   try {
@@ -26,15 +40,24 @@ function sourceLabel(url) {
   }
 }
 
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
+}
+
 function filePlanHtml(files, heading) {
   if (!files?.length) return "";
   return `
     <div class="file-plan">
-      <div class="file-plan-heading">${heading}</div>
+      <div class="file-plan-heading">${escapeHtml(heading)}</div>
       ${files.map((file) => `
         <div class="file-row">
-          <code>${file.filename || "unknown"}</code>
-          <span>${file.folder || "model"}${file.precision ? ` · ${String(file.precision).toUpperCase()}` : ""}${file.url ? ` · ${sourceLabel(file.url)}` : ""}</span>
+          <code>${escapeHtml(file.filename || "unknown")}</code>
+          <span>${escapeHtml(file.folder || "model")}${file.precision ? ` · ${escapeHtml(String(file.precision).toUpperCase())}` : ""}${file.url ? ` · ${escapeHtml(sourceLabel(file.url))}` : ""}</span>
         </div>
       `).join("")}
     </div>
@@ -53,7 +76,7 @@ function packStatusHtml(packId) {
     `;
   }
   if (inspection.missingNodes?.length) {
-    return `<div class="pack-status error">Missing ComfyUI nodes: ${inspection.missingNodes.join(", ")}</div>`;
+    return `<div class="pack-status error">Missing ComfyUI nodes: ${escapeHtml(inspection.missingNodes.join(", "))}</div>`;
   }
   if (inspection.unknownModels?.length) {
     return `<div class="pack-status warning">Orange could not verify the model inventory for this workflow on this ComfyUI build.</div>`;
@@ -79,10 +102,10 @@ function renderPacks() {
 
   container.innerHTML = packs.map((pack) => `
     <label class="pack optional-pack">
-      <input type="checkbox" data-pack-id="${pack.id}" ${checked.has(pack.id) ? "checked" : ""}>
+      <input type="checkbox" data-pack-id="${escapeHtml(pack.id)}" ${checked.has(pack.id) ? "checked" : ""}>
       <div class="pack-body">
-        <div class="pack-title">${pack.name}${pack.recommended ? " <span>Recommended</span>" : ""}</div>
-        <p>${pack.description || ""}</p>
+        <div class="pack-title">${escapeHtml(pack.name)}${pack.recommended ? " <span>Recommended</span>" : ""}</div>
+        <p>${escapeHtml(pack.description || "")}</p>
         ${packStatusHtml(pack.id)}
       </div>
     </label>
@@ -92,13 +115,9 @@ function renderPacks() {
 async function loadStatus() {
   const response = await fetch("/api/setup/status", {cache: "no-store"});
   setupStatus = await response.json();
-  if (!setupStatus.required) {
-    const recoveryKey = localStorage.getItem("orange_setup_recovery_key");
-    if (recoveryKey && recoveryKey.length >= 8) {
-      localStorage.setItem("orange_admin_key", recoveryKey);
-      localStorage.removeItem("orange_setup_recovery_key");
-    }
-    window.location.replace("/admin");
+  if (!response.ok) throw new Error(setupStatus.detail || "Setup is unavailable.");
+  if (setupStatus.required === false) {
+    openAdmin(setupStatus);
     return;
   }
 
@@ -240,50 +259,37 @@ function selectedPacks() {
 
 async function finishSetup() {
   const button = $("finish-setup");
-  const adminKey = $("admin-key").value;
+  if (button.disabled) return;
+  const password = $("admin-key");
+  const adminKey = password.value.trim();
   if (adminKey.length < 8) {
-    setStatus($("setup-result"), "Create an Admin password with at least 8 characters.", "error");
+    password.setAttribute("aria-invalid", "true");
+    $("admin-key-error").textContent = "Enter at least 8 characters.";
+    password.focus();
     return;
   }
   const apiOnly = $("api-only").checked;
-  if (!apiOnly && !backendOk) {
-    await testBackend();
-    if (!backendOk) {
-      try {
-        const statusResponse = await fetch("/api/setup/status", {cache: "no-store"});
-        const status = await statusResponse.json();
-        if (statusResponse.ok && status.required === false) {
-          localStorage.setItem("orange_admin_key", adminKey);
-          localStorage.removeItem("orange_setup_recovery_key");
-          window.location.replace("/admin");
-          return;
-        }
-      } catch (_) { /* fall through */ }
-      setStatus($("setup-result"), "Connect to ComfyUI successfully before finishing setup.", "error");
-      return;
-    }
-  }
-
-  const packs = apiOnly ? [] : selectedPacks();
-  const managedEnhancerSelected = !apiOnly && !!$("managed-enhancer")?.checked;
-  localStorage.setItem("orange_setup_recovery_key", adminKey);
-  if (packs.length) localStorage.setItem("orange_tools_subtab", "curated");
   button.disabled = true;
-  setStatus(
-    $("setup-result"),
-    packs.length || managedEnhancerSelected
-      ? "Saving Orange and starting selected downloads in the background…"
-      : "Saving Orange…",
-  );
+  $("setup-mode").disabled = true;
+  setStatus($("setup-result"), "");
 
   try {
+    if (!apiOnly && !backendOk) {
+      await testBackend();
+      if (!backendOk) throw new Error("Connect to ComfyUI successfully before finishing setup.");
+    }
+    const packs = apiOnly ? [] : selectedPacks();
+    const managedEnhancerSelected = !apiOnly && $("managed-enhancer").checked;
+    localStorage.setItem("orange_setup_recovery_key", adminKey);
+    if (packs.length) localStorage.setItem("orange_tools_subtab", "curated");
+    setStatus($("setup-result"), packs.length || managedEnhancerSelected
+      ? "Saving Orange and starting selected downloads in the background…" : "Saving Orange…");
     const response = await fetch("/api/setup/complete", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify({
         apiOnly,
-        comfyUrl: $("comfy-url").value.trim(),
-        modelsRoot: $("models-root").value.trim(),
+        ...(!apiOnly && {comfyUrl: $("comfy-url").value.trim(), modelsRoot: $("models-root").value.trim()}),
         adminKey,
         selectedPacks: packs,
         managedPromptEnhancer: managedEnhancerSelected,
@@ -291,15 +297,12 @@ async function finishSetup() {
     });
     const data = await response.json();
     if (!response.ok) {
+      localStorage.removeItem("orange_setup_recovery_key");
       throw new Error(typeof data.detail === "string" ? data.detail : (data.detail?.message || "Setup failed"));
     }
 
-    localStorage.setItem("orange_admin_key", adminKey);
-    localStorage.removeItem("orange_setup_recovery_key");
-
-    if (data.alreadyComplete) {
-      setStatus($("setup-result"), "✓ Setup already finished. Opening Admin…", "ok");
-      setTimeout(() => window.location.replace(data.redirect || "/admin"), 250);
+    if (apiOnly || data.alreadyComplete) {
+      openAdmin(data, adminKey);
       return;
     }
 
@@ -314,47 +317,39 @@ async function finishSetup() {
       `✓ Orange setup is complete${parts.length ? ` · ${parts.join(" · ")}` : ""}. Opening Admin to manage your tools. Use Generate to start creating once a tool is ready.`,
       problems.length ? "" : "ok",
     );
-    setTimeout(() => window.location.replace("/admin"), 500);
+    setTimeout(() => openAdmin(data, adminKey), 500);
   } catch (error) {
-    try {
-      const statusResponse = await fetch("/api/setup/status", {cache: "no-store"});
-      const status = await statusResponse.json();
-      if (statusResponse.ok && status.required === false) {
-        localStorage.setItem("orange_admin_key", adminKey);
-        localStorage.removeItem("orange_setup_recovery_key");
-        window.location.replace("/admin");
-        return;
-      }
-    } catch (_) { /* preserve original error */ }
+    if (await recoverCompletedSetup(adminKey)) return;
     setStatus($("setup-result"), error.message, "error");
     button.disabled = false;
+    $("setup-mode").disabled = false;
   }
 }
 
-async function recoverCompletedSetup() {
-  if (document.hidden) return;
+async function recoverCompletedSetup(key) {
   try {
     const response = await fetch("/api/setup/status", {cache: "no-store"});
-    if (!response.ok) return;
+    if (!response.ok) return false;
     const status = await response.json();
     if (status.required === false) {
-      const key = localStorage.getItem("orange_setup_recovery_key");
-      if (key && key.length >= 8) localStorage.setItem("orange_admin_key", key);
-      localStorage.removeItem("orange_setup_recovery_key");
-      window.location.replace("/admin");
+      openAdmin(status, key);
+      return true;
     }
   } catch (_) { /* normal setup interactions surface real errors */ }
+  return false;
 }
 
 $("test-backend").addEventListener("click", testBackend);
-$("api-only").addEventListener("change", () => {
-  const apiOnly = $("api-only").checked;
-  for (const id of ["comfy-url", "test-backend", "models-root", "managed-enhancer"]) {
-    const input = $(id);
-    if (input) input.disabled = apiOnly || (id === "managed-enhancer" && setupStatus?.managedPromptEnhancer?.supported === false);
+$("setup-mode").addEventListener("change", showSetupPath);
+$("admin-key").addEventListener("input", () => {
+  $("admin-key").removeAttribute("aria-invalid");
+  $("admin-key-error").textContent = "";
+});
+$("admin-key").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    finishSetup();
   }
-  document.querySelectorAll("[data-pack-id]").forEach(input => { input.disabled = apiOnly; });
-  setStatus($("backend-result"), apiOnly ? "ComfyUI is optional. Finish setup, then connect API Providers in General Settings." : "");
 });
 $("finish-setup").addEventListener("click", finishSetup);
 $("comfy-url").addEventListener("input", () => {
@@ -363,12 +358,22 @@ $("comfy-url").addEventListener("input", () => {
   renderPacks();
   setStatus($("backend-result"), "");
 });
+$("comfy-url").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    testBackend();
+  }
+});
 $("models-root").addEventListener("change", () => {
   backendOk = false;
   setStatus($("backend-result"), "Models path changed — scan again to refresh the download plan.");
 });
 
-window.addEventListener("focus", recoverCompletedSetup);
-document.addEventListener("visibilitychange", recoverCompletedSetup);
+function recoverWhenVisible() {
+  if (!document.hidden && !$("finish-setup").disabled) recoverCompletedSetup();
+}
+window.addEventListener("focus", recoverWhenVisible);
+document.addEventListener("visibilitychange", recoverWhenVisible);
 
+showSetupPath();
 loadStatus().catch((error) => setStatus($("setup-result"), `Could not load setup: ${error.message}`, "error"));

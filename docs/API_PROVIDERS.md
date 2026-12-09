@@ -264,35 +264,52 @@ do not invent a numerical percentage when the provider supplies none.
   strips API headers and cookies, and enforces a 256 MiB streaming download limit.
   Signed output URLs are not persisted in the job ledger or usage history.
 
-Cloud generation uses Orange's existing trusted deployment model. Anyone who can
-reach Generate can run configured tools with the connected account's API keys.
-Keep access restricted to a trusted network and use provider-side spending limits
-where available. The local queue limit controls concurrent work, not spending.
+Local mode exposes configured cloud tools on the Orange host. Open LAN mode
+requires the owner's `ORANGE_LAN_TOOLS` list to include a cloud tool before guests
+can run it using the connected account's API key. Use provider-side spending
+limits where available. The Orange queue limit controls concurrent work.
+
+In Team mode, the owner sets a USD estimate per cloud generation tool and a
+monthly workspace limit. Orange reserves the estimate against the workspace
+and submitting account before scheduling work. OpenRouter image generation can
+provide a reported USD charge for reconciliation. Other cloud media jobs use the
+configured estimate when the provider omits a reported charge. If the provider
+may have accepted a failed or interrupted request, Orange keeps the estimate
+against the budget. Local input validation failures, pre-connect failures, and
+explicit `400`/`401`/`403` pre-dispatch rejections release the reservation instead
+of charging the budget. Delivery retries reuse the original reservation.
 
 SQLite's `media_jobs` table stores the lifecycle, remote file handle, deadline,
 and local output manifest. Media is saved atomically under `runtime/media/`,
 which is excluded from Git and is not mounted as a public static directory.
-Images are decoded and re-encoded as PNG to remove prompt/EXIF metadata. Video
-outputs are validated as MP4. Each output is limited to 256 MiB.
+With metadata removal enabled, static images are re-encoded as PNG and animated
+images keep their frames. Video outputs are validated as MP4. Each output is
+limited to 256 MiB.
 
 The existing `/api/outputs`, `/api/output`, `/api/media`, and `/api/image`
 endpoints dispatch to local output files for API jobs, including indexed result
-downloads. Admin Gallery includes local API media and its usage record. Deleting
-completed API media removes its local files and records without contacting
-ComfyUI. Active jobs cannot be deleted while writing output.
+downloads. In Local and Open LAN modes, Admin Gallery includes local API media
+and its usage record. Team users open their own results from generation history.
+Team Gallery also gives authorized staff access to completed images from the
+accounts they manage. Deleting completed API media removes its local files and
+generation history without contacting the provider.
 
-Database backups include job manifests and usage records, **not media bytes or
-OS credentials**. Back up `runtime/media/` separately alongside the database for
-a full move/restore. Missing local files return 404 rather than contacting a
-provider to regenerate. Run one Orange application worker; this is a local job
-manager, not a distributed queue service.
+Usage database backups include job manifests and usage records. For a full move
+or restore, also preserve `runtime/media/` and arrange access to the provider
+credentials. Admin database restores in Local and Open LAN modes require an
+idle cloud queue. Cloud submissions and download retries are blocked until the
+restore finishes. Team backups also need the access database and ComfyUI
+archives. See [Team budgets and backups](../README.md#team-budgets-and-backups).
+Missing local files return 404. Run one Orange application worker for the local
+job queue.
 
 ## Usage tracking
 
-Accepted API jobs record provider, model, generation status, and numeric token
-usage. Analytics and CSV export include provider, model, and status. Cost
-estimation has been removed. Legacy database columns remain for compatibility
-with existing databases and backups, but new jobs do not populate them.
+Usage records include provider, model, generation status, and numeric token
+usage when supplied by the provider. Admin Analytics and CSV exports include
+provider, model, and status. Team mode uses a separate spend ledger for cost
+estimates and provider-reported charges. Team budgets and history privacy govern
+the associated usage records.
 
 ## Extending providers
 
@@ -317,13 +334,14 @@ generation requires administrator credentials and is not part of offline tests.
 
 ### Metadata and tool instructions
 
-**General Settings** has one app-wide **Remove metadata from generated media**
-switch, enabled by default, covering API jobs and served ComfyUI images. Image outputs are re-encoded without metadata; MP4 user metadata boxes
-are blanked without changing media offsets. Disabling the switch preserves the
-provider's original output bytes. This does not remove visible watermarks or
-watermarks embedded in image/video content. Input references are still normalized
-before transmission. API terminal events report generation, metadata removal,
-and completion independently of browser connections.
+**General Settings** has an app-wide **Remove metadata from generated media**
+switch, enabled by default. Orange removes embedded image metadata while keeping
+animated frames, clears MP4 metadata boxes without moving media offsets, and uses
+FFmpeg on the Orange host to remove tags from other supported audio and video
+containers. If a file cannot be scrubbed, Orange reports an error. Turning the
+switch off preserves provider bytes on newly fetched results. Visible and
+in-content watermarks can remain. Generation settings for Team history are
+stored separately from the generated media.
 
 API tools use readable IDs such as `api-image`, `api-video`, and numbered variants
 when needed. Image input can be optional or required for editing; the distinction
@@ -364,7 +382,9 @@ These use fixed provider endpoints and keys from API Keys, without editable URL
 or key fields in Prompt Enhancement. Fetch Models lists text-model choices for
 the selected provider. The separate OpenAI-compatible option defaults to
 `http://127.0.0.1:11434/v1` for Ollama and retains a custom URL and optional key
-for other local/compatible servers. It does not inherit cloud credentials.
+for other local/compatible servers. It does not inherit cloud credentials, and
+server environment keys (`OPENAI_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`)
+are only sent to official HTTPS provider endpoints (never custom `baseUrl`s).
 Existing Ollama and custom OpenAI-compatible configurations are recognized in
 the editor and retain their connection details when saved. Legacy prompt-only
 cloud keys should be saved under API Keys before saving the new cloud selection.
