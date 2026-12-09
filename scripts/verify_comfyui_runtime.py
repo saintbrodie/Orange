@@ -71,16 +71,9 @@ def promotion_ready(report):
 
 
 def verification_summary(report):
+    """Project only public backend verification metadata from a local report."""
     return {
-        key: report[key] for key in ("schemaVersion", "commit", "ref", "checkedAt", "orangeCommit", "passed")
-    } | {
-        "system": {key: report["system"].get(key) for key in (
-            "comfyui_version", "python_version", "pytorch_version", "comfy_package_versions",
-        )},
-        "tools": [{key: tool[key] for key in (
-            "id", "workflowSha256", "preflightPassed", "smokePassed",
-        )} for tool in report["tools"]],
-        "scope": "512px mapped image generation sizes; 384x256 mapped video base size; 256px fixture for editing/upscaling; output retrieval and media decoding. No visual-quality or browser UI assessment.",
+        key: report[key] for key in ("schemaVersion", "commit", "ref", "checkedAt", "passed")
     }
 
 
