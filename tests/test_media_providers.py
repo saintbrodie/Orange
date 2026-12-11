@@ -269,6 +269,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(validate_config({"tools": [value], "modifyTool": value["id"]})["errors"], [])
 
 
+@patch.dict("os.environ", {"ORANGE_RUNNING_ACCESS_MODE": "local"})
 class JobTests(unittest.IsolatedAsyncioTestCase):
     async def test_metadata_switch_preserves_original_when_disabled(self):
         job_id = 'api-' + 'a' * 32
@@ -408,6 +409,7 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(jobs.get_job(job_id)["status"] == "completed" for job_id in ids))
 
 
+@patch.dict("os.environ", {"ORANGE_RUNNING_ACCESS_MODE": "local"})
 class RouteTests(unittest.IsolatedAsyncioTestCase):
     async def test_provider_test_discovers_and_caches_supported_models(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(config, "SETTINGS_PATH", Path(directory) / "providers.json"), patch.object(config, "credential", return_value="secret"), patch.object(ADAPTERS["google"], "test", AsyncMock(return_value=["gemini-nano-banana-2.1", "text-model", "secret"] )) as listing:

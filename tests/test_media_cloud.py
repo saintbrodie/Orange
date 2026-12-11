@@ -224,6 +224,7 @@ class DownloadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 2)
 
 
+@patch.dict("os.environ", {"ORANGE_RUNNING_ACCESS_MODE": "local"})
 class CloudJobTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory(); root = Path(self.temp.name)

@@ -57,7 +57,7 @@ The launchers create the Python environment, sync dependencies when needed, keep
 
 ### Change access mode or port
 
-Open **Admin → General Settings → System** (under **System Management**), choose an **Access mode** and **Port**, then click **Save Settings** and **Restart Server**. Orange shows the active settings separately from the saved values. If you change the port behind a reverse proxy, update the proxy's upstream to the new port.
+Open **Admin → General Settings → System** (under **System Management**), choose an **Access mode** and **Port**, then click **Save Settings**. In Pinokio, stop and start Orange. With the standalone launcher, click **Restart Server**. Orange shows the active settings separately from the saved values. If you change the port behind a reverse proxy, update the proxy's upstream to the new port.
 
 On a trusted private network, you can also enable **Allow remote Admin over LAN HTTP** (in Open LAN) or **Allow direct LAN HTTP (without HTTPS proxy)** (in Team) before saving and restarting. In Team mode, System Management also shows read-only Enterprise & Organization Sign-In (OIDC) environment status. Open LAN Admin accepts the configured **Admin Key**, including the factory key, on direct LAN HTTP connections when this option is enabled. Passwords and session cookies travel unencrypted on HTTP.
 
@@ -65,22 +65,22 @@ The Orange launcher reads saved listener settings from `runtime/listener.json` o
 
 ### Share Generate on a LAN
 
-Orange starts in **Local** mode. To share it on a trusted private network, complete setup on the Orange host, then select **Open LAN** in System Management and restart. Before saving listener settings, you can also start with `ORANGE_ACCESS_MODE=open-lan`.
+Orange defaults to **Open LAN** when no access mode has been configured. Complete first-run setup on the Orange host, then share the host address with guests on your trusted private network. To restrict Orange to the host, select **Local** in System Management. Before saving listener settings, you can also start in Local mode with `ORANGE_ACCESS_MODE=local`.
 
 ```powershell
-$env:ORANGE_ACCESS_MODE = "open-lan"
+$env:ORANGE_ACCESS_MODE = "local"
 .\run.bat
 ```
 
 ```sh
-ORANGE_ACCESS_MODE=open-lan ./run.sh
+ORANGE_ACCESS_MODE=local ./run.sh
 ```
 
 Guests can open Orange using the host's LAN IP, computer name, or fully qualified DNS name when it resolves on their network. Use port `7070` or the port you saved in System Management. Orange keeps job status and results scoped to the guest's browser. The browser cookie lasts 30 days. On the Orange host, open `/admin` using localhost or the host's own LAN address or DNS name, then sign in with your Admin password. Admin access from another device uses HTTPS by default. Keep ComfyUI itself private to Orange if several people share a backend.
 
 Open LAN exposes configured ComfyUI tools by default. Set `ORANGE_LAN_TOOLS` to a comma-separated list of tool IDs to choose the exact tools guests can run, including any paid cloud tools. An empty list disables all guest generation. Local prompt enhancers (Internal Gemma 4 and local Ollama/LM Studio/llama.cpp) work automatically; for cloud prompt enhancers, enable **Allow cloud prompt enhancement in Open LAN and Team modes** under **Admin → General Settings → Prompt Enhancement** (or set `ORANGE_LAN_PROMPT_ENHANCEMENT=1`). Apply spending limits at the provider when allowing paid tools. Set `ORANGE_LAN_HOSTS` to a comma-separated list of any custom DNS aliases you also want Orange to accept.
 
-Existing installs that relied on LAN access need to opt in after upgrading. Keep `runtime/job-access.db` in host backups to preserve Open LAN job ownership. Admin's usage database backup and restore apply to the usage and cloud job database.
+Saved access modes carry forward when upgrading. Keep `runtime/job-access.db` in host backups to preserve Open LAN job ownership. Admin's usage database backup and restore apply to the usage and cloud job database.
 
 ### Run Orange with Team accounts
 

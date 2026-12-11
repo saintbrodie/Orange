@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SETTINGS_PATH = ROOT / "runtime" / "listener.json"
 RESTART_PATH = ROOT / "RESTART_REQUIRED"
 ACCESS_MODES = ("local", "open-lan", "team")
+DEFAULT_ACCESS_MODE = "open-lan"
 
 
 @dataclass(frozen=True)
@@ -44,7 +45,7 @@ def configured_settings(fallback=None):
     except FileNotFoundError:
         if fallback is not None:
             return fallback
-        mode = os.environ.get("ORANGE_ACCESS_MODE", "local").strip().lower()
+        mode = os.environ.get("ORANGE_ACCESS_MODE", DEFAULT_ACCESS_MODE).strip().lower()
         return ListenerSettings(mode, int(os.environ.get("ORANGE_PORT", "7070")), mode != "local" and lan_http_requested())
     return ListenerSettings(settings["mode"], settings["port"], settings.get("allow_lan_http", False))
 

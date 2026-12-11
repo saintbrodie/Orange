@@ -95,6 +95,7 @@ class ModelBindingTests(unittest.TestCase):
         self.assertEqual(models.model_references(graph(), info(), {"image": {"nodeId": "58", "field": "vae_name"}}), [])
 
 
+@patch.dict("os.environ", {"ORANGE_RUNNING_ACCESS_MODE": "local"})
 class InventoryAndApiTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()

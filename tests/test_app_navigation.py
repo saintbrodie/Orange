@@ -33,6 +33,7 @@ class NavigationParser(HTMLParser):
             self.link = None
 
 
+@mock.patch.dict("os.environ", {"ORANGE_RUNNING_ACCESS_MODE": "local"})
 class AppNavigationTests(unittest.TestCase):
     def test_both_pages_offer_same_frame_navigation_without_admin_login(self):
         client = TestClient(app)

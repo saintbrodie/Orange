@@ -6,6 +6,7 @@ import httpx
 from app.api import status
 
 
+@patch.dict("os.environ", {"ORANGE_RUNNING_ACCESS_MODE": "local"})
 class HealthLoadTests(unittest.IsolatedAsyncioTestCase):
     async def health(self, pending, unavailable=()):
         def transport(request):
