@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from fastapi import HTTPException, Request, Response
 
 from app.core.config import PROJECT_ROOT, load_config
-from app.core.listener import ACCESS_MODES, lan_http_requested
+from app.core.listener import ACCESS_MODES, DEFAULT_ACCESS_MODE, lan_http_requested
 
 GUEST_COOKIE = "orange_guest"
 GALLERY_COOKIE = "orange_gallery"
@@ -31,7 +31,7 @@ _LAN_NETWORKS = tuple(ip_network(network) for network in (
 
 
 def access_mode():
-    mode = os.environ.get("ORANGE_RUNNING_ACCESS_MODE", os.environ.get("ORANGE_ACCESS_MODE", "local")).strip().lower()
+    mode = os.environ.get("ORANGE_RUNNING_ACCESS_MODE", os.environ.get("ORANGE_ACCESS_MODE", DEFAULT_ACCESS_MODE)).strip().lower()
     if mode not in ACCESS_MODES:
         raise ValueError("ORANGE_ACCESS_MODE must be local, open-lan, or team.")
     return mode

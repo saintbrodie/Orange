@@ -40,6 +40,7 @@ def curated(provider, model):
                     'references': model.references, 'requireImage': model.requires_image}}
 
 
+@patch.dict("os.environ", {"ORANGE_RUNNING_ACCESS_MODE": "local"})
 class AggregatorTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

@@ -54,6 +54,7 @@ class ReferenceControlTests(unittest.TestCase):
                         self.assertEqual(graph[binding['nodeId']]['inputs'][binding['field']], by_id[binding['modelId']]['filename'].rsplit('/', 1)[-1])
 
 
+@patch.dict("os.environ", {"ORANGE_RUNNING_ACCESS_MODE": "local"})
 class ReferenceSubmissionTests(unittest.IsolatedAsyncioTestCase):
     def image(self):
         data = io.BytesIO()

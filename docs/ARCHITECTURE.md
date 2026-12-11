@@ -182,7 +182,7 @@ A genuinely fresh install is marked setup-pending and redirects `/` and `/admin`
 
 Existing installations are migrated as already configured so upgrading Orange does not unexpectedly replace active configuration or force the administrator through onboarding again.
 
-Fresh setup is localhost-only by default. `ORANGE_ALLOW_REMOTE_SETUP=1` can allow the setup API from a trusted Open LAN deployment. `scripts/run_orange.py` applies saved listener settings from `runtime/listener.json` (or `ORANGE_ACCESS_MODE` / `ORANGE_PORT` / `ORANGE_ALLOW_LAN_HTTP=1` before settings are saved), binding to loopback in Local mode and to the LAN in `open-lan` or `team` modes.
+Fresh setup is localhost-only by default. `ORANGE_ALLOW_REMOTE_SETUP=1` can allow the setup API from a trusted Open LAN deployment. `scripts/run_orange.py` applies saved listener settings from `runtime/listener.json` (or `ORANGE_ACCESS_MODE` / `ORANGE_PORT` / `ORANGE_ALLOW_LAN_HTTP=1` before settings are saved). It binds to the LAN in Open LAN mode and uses loopback in Local mode or in Team mode with direct LAN HTTP disabled.
 
 The wizard:
 
@@ -444,7 +444,7 @@ The generator remains intentionally small even as Admin/operations code grows.
 2. create the Orange virtual environment on first run
 3. hash `requirements.txt`
 4. resync dependencies only when that hash changes
-5. launch Uvicorn using the saved access mode and port, with Local mode on port `7070` by default
+5. launch Uvicorn using the saved access mode and port, with Open LAN mode on port `7070` by default
 6. watch `RESTART_REQUIRED` so an Admin-triggered restart can relaunch cleanly
 
 They no longer run a separate terminal model-downloader prompt. Fresh model/tool onboarding happens in the browser wizard.

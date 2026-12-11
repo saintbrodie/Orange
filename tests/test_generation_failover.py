@@ -20,6 +20,7 @@ def _request():
     )
 
 
+@patch.dict("os.environ", {"ORANGE_RUNNING_ACCESS_MODE": "local"})
 class GenerationFailoverTests(unittest.IsolatedAsyncioTestCase):
     async def test_model_resolution_skips_ambiguous_backend_before_upload_or_submit(self):
         original = {"1": {"class_type": "VAELoader", "inputs": {"vae_name": "old/model.safetensors"}}}

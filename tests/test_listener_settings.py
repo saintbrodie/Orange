@@ -14,6 +14,25 @@ from scripts import run_orange
 
 
 class ListenerSettingsTests(unittest.TestCase):
+    def test_open_lan_is_default_and_explicit_modes_take_precedence(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(listener, "SETTINGS_PATH", Path(folder) / "listener.json"), \
+                patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(access.access_mode(), "open-lan")
+            settings = listener.configured_settings()
+            self.assertEqual(settings, listener.ListenerSettings("open-lan", 7070))
+            self.assertEqual(settings.host, "0.0.0.0")
+
+            os.environ["ORANGE_ACCESS_MODE"] = "team"
+            self.assertEqual(access.access_mode(), "team")
+            self.assertEqual(listener.configured_settings(), listener.ListenerSettings("team", 7070))
+
+            saved = listener.ListenerSettings("local", 8080)
+            listener.save_settings(saved)
+            self.assertEqual(listener.configured_settings(), saved)
+            os.environ["ORANGE_RUNNING_ACCESS_MODE"] = saved.mode
+            self.assertEqual(access.access_mode(), "local")
+
     def test_legacy_open_lan_launcher_loads_http_option_once_at_startup(self):
         with tempfile.TemporaryDirectory() as folder, \
                 patch.object(listener, "SETTINGS_PATH", Path(folder) / "listener.json"), \

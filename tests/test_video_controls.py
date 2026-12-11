@@ -61,6 +61,7 @@ class VideoControlTests(unittest.TestCase):
         self.assertTrue(any(e["code"] == "image_variant_invalid" for e in result["errors"]))
 
 
+@patch.dict("os.environ", {"ORANGE_RUNNING_ACCESS_MODE": "local"})
 class VideoSubmissionTests(unittest.IsolatedAsyncioTestCase):
     async def submit(self, with_image=False, duration=2):
         tool, _ = tool_and_workflow()
