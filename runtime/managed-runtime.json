@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "comfyui": {
     "repository": "https://github.com/Comfy-Org/ComfyUI.git",
-    "testedCommit": "a277b5bf213e8a44fa34817b7770b54f86ef4cea",
-    "testedDate": "2026-11-30",
+    "testedCommit": "96489a738aa2b10cf8505d63348543d5d9e0595a",
+    "testedDate": "2026-12-14",
     "note": "Preflight and GPU media smoke tests passed for all curated packs and configured tools. See docs/MANAGED_COMFYUI.md for scope.",
-    "testedVersion": "v0.46.0"
+    "testedVersion": "v0.48.0"
   }
 }

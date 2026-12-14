@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "commit": "a277b5bf213e8a44fa34817b7770b54f86ef4cea",
-  "ref": "v0.46.0",
-  "checkedAt": "2026-11-30T09:07:28.757111+00:00",
+  "commit": "96489a738aa2b10cf8505d63348543d5d9e0595a",
+  "ref": "v0.48.0",
+  "checkedAt": "2026-12-14T13:12:23.281052+00:00",
   "passed": true
 }
